@@ -1,0 +1,15 @@
+# Your own settings and logs (config.txt holds your folder paths)
+config.txt
+config.json
+config.tmp
+output_log.txt
+
+# Build output
+build/
+dist/
+*.spec
+__pycache__/
+
+# Old copies, and notes about this PC
+FMW*/
+CLAUDE.md

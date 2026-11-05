@@ -1,0 +1,7 @@
+PyQt5>=5.15
+PyQt5-sip>=12.9
+pywin32>=305
+opencv-python-headless>=4.9
+numpy>=1.24
+psutil>=5.9
+soundcard>=0.4.3
