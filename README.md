@@ -12,7 +12,7 @@ repeats on screen while it's showing.
 Click the tray icon to open Settings. Everything applies live and saves itself.
 
 - **Looks:** one-click starting points: Memories, Photo slideshow, Gallery wall,
-  Scrapbook, Bouncing, Classic drift and Music.
+  Scrapbook, Bouncing, Classic drift, Deep space and Music.
 - **Media:** several folders, each with or without its subfolders.
 - **Floating:** drift, bounce off the edges, appear and fade away, float with a
   gentle wander, fall like snow, rise like bubbles, or a mix. Time on screen and
@@ -24,6 +24,8 @@ Click the tray icon to open Settings. Everything applies live and saves itself.
   slide, zoom, cut or random transitions. Fill the screen, or show the whole photo
   over a blurred copy of itself. Blur from none to heavy, shuffled or in name
   order, and an optional slow Ken Burns zoom.
+- **Space:** new Webb, Hubble and other telescope images, downloaded as they're
+  released and explored with a slow zoom. See "Space telescopes" below.
 - **Visualizer:** bars, mirrored bars, wave, circle or ring. Drag it anywhere, and
   set its size, bar count, colours (one, gradient or rainbow), opacity, smoothing
   and glow. It always stays clear of the taskbar.
@@ -180,6 +182,49 @@ seconds, it's automatically swapped for a random static image from
 the same folder instead of leaving a blank/invisible spot — check the
 console for a `[video] ...` message explaining what happened.
 
+### Space telescopes
+
+Pick the **Deep space** look, or turn it on from the Space page in Settings. It
+doesn't need a media folder. The app checks the public image feeds of
+[ESA/Webb](https://esawebb.org) and [ESA/Hubble](https://esahubble.org) every few
+hours (`space_check_hours`) and shows anything new first. The camera wanders over each
+image, zooming in, floating, zooming out and floating on, with a slow spin. On a timer,
+it fades to the next image while still zooming.
+
+These aren't live video: telescopes don't broadcast one. They're the finished images,
+shown soon after the observatories publish them, usually a few a month.
+
+- **Telescopes:** switch on or off James Webb (`space_webb`), Hubble (`space_hubble`),
+  other space telescopes such as Euclid, Chandra and Spitzer (`space_other`), and
+  NOIRLab's telescopes on the ground (`space_ground`, off by default). An image made by
+  several space telescopes needs all of them on.
+- **Old or new:** `space_show_older = true` shows new images first, then the whole
+  archive. With it off you only see images from the last `space_recent_days` days, or
+  the latest five if nothing is that new, and older saved images are deleted.
+- **Never pixelated:** the closest zoom shows one image pixel on each physical pixel of
+  your screen, whatever its DPI or Windows scaling. `space_closest_zoom` can keep it
+  further out. Images too small to fill your screen are skipped.
+- **Camera:** time per image (`space_image_seconds`), `space_speed`, `space_float_seconds`
+  and `space_spin` (degrees per minute, 0 = none).
+- **Saving power:** `space_motion = still` holds each image still, which costs almost
+  nothing. On battery it does that by itself and stops downloading: `space_battery` is
+  `still`, `same` or `off`. Moving images are drawn on the graphics chip (`space_gpu`),
+  or by the processor if there's no suitable one, which costs about twice as much.
+- **Downloading less:** every image is saved and shown again later. New releases aside,
+  at most `space_daily_older` older images are downloaded per day (10), and nothing once
+  `space_daily_download_mb` is reached. `space_saved_only = true` never connects at all.
+- **Other limits:** `space_fps`, `space_cache_mb` (disk space) and `space_max_megapixels`
+  (larger images are opened at half size or less to save memory).
+
+Some images are 100 MB. They're saved in `%LOCALAPPDATA%\FloatingMediaWallpaper\space`,
+so it also works offline with what's there. You can delete that folder at any time. The
+app only connects to those observatories, only while this mode is on, and sends nothing
+about you beyond what any web request does (your IP address, and the app's name and version).
+
+The images are released under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/),
+which requires a visible credit, so the credit line always stays on screen. The images are
+cropped and resized to fit. The observatories don't endorse this app.
+
 ### Audio visualizer
 
 A spectrum you can style and place anywhere (Settings, Visualizer page), driven
@@ -297,6 +342,7 @@ Each costly element has its own limiter (in Settings or `config.txt`):
 | Videos | `max_videos`, `video_fps` | Decoding is the most expensive thing here |
 | Animated GIFs | `max_gifs` | Each decodes frames as it plays |
 | Scrolling background | `background_fps` | Each move redraws the whole screen |
+| Space telescopes | `space_motion`, `space_fps`, `space_max_megapixels` | Moving redraws the whole screen all the time; still images don't |
 | Audio visualizer | `audio_visualizer_fps` | Redrawn on its own schedule |
 
 `background_blur` only affects how long a panel takes to prepare, not the

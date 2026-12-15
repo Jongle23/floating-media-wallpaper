@@ -36,6 +36,7 @@ See requirements.txt / README.md.
 import concurrent.futures
 import ctypes
 import faulthandler
+import html
 import json
 import math
 import os
@@ -45,6 +46,10 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
+import urllib.parse
+import urllib.request
+import webbrowser
 import winreg
 from datetime import datetime
 from pathlib import Path
@@ -127,7 +132,7 @@ def _log_unhandled_exception(exc_type, exc, tb):
 sys.excepthook = _log_unhandled_exception
 
 APP_NAME = "Floating Media Wallpaper"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 SOURCE_URL = ""  # the public source repository, shown under About once there is one
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
@@ -198,6 +203,29 @@ DEFAULT_CONFIG = {
     "audio_visualizer_opacity": 85,
     "audio_visualizer_smoothing": 60,
     "audio_visualizer_glow": False,
+    "space_webb": True,
+    "space_hubble": True,
+    "space_other": True,
+    "space_ground": False,
+    "space_show_older": True,
+    "space_recent_days": 60,
+    "space_check_hours": 6,
+    "space_motion": "wander",
+    "space_image_seconds": 120,
+    "space_float_seconds": 12.0,
+    "space_speed": 100,
+    "space_spin": 20,
+    "space_closest_zoom": 95,
+    "space_show_title": True,
+    "space_caption_position": "bottom_right",
+    "space_fps": 30,
+    "space_gpu": True,
+    "space_max_megapixels": 100,
+    "space_battery": "still",
+    "space_saved_only": False,
+    "space_daily_older": 10,
+    "space_daily_download_mb": 500,
+    "space_cache_mb": 1000,
 }
 
 # Values a hand-edited config.txt may use. Anything else falls back to the default.
@@ -206,7 +234,10 @@ CONFIG_CHOICES = {
     "motion_style": ("drift", "bounce", "fade", "float", "fall", "rise", "mixed"),
     "frame_style": ("none", "border", "mat", "polaroid", "film", "wood", "gold", "tape"),
     "photo_caption": ("none", "date", "filename", "folder"),
-    "background_mode": ("scroll", "slideshow"),
+    "background_mode": ("scroll", "slideshow", "space"),
+    "space_motion": ("wander", "still"),
+    "space_battery": ("still", "same", "off"),
+    "space_caption_position": ("bottom_right", "bottom_left", "top_right", "top_left"),
     "background_transition": ("fade", "slide_left", "slide_right", "slide_up", "slide_down",
                               "zoom", "cut", "random"),
     "background_fit": ("fill", "fit"),
@@ -226,6 +257,18 @@ CONFIG_RANGES = {
     "audio_visualizer_bars": (8, 128),
     "audio_visualizer_opacity": (10, 100),
     "audio_visualizer_smoothing": (0, 95),
+    "space_recent_days": (7, 365),
+    "space_check_hours": (1, 72),
+    "space_image_seconds": (20, 3600),
+    "space_float_seconds": (3, 60),
+    "space_speed": (25, 300),
+    "space_spin": (0, 120),
+    "space_daily_older": (0, 100),
+    "space_closest_zoom": (25, 100),
+    "space_fps": (5, 60),
+    "space_max_megapixels": (20, 400),
+    "space_daily_download_mb": (50, 5000),
+    "space_cache_mb": (100, 10000),
 }
 CONFIG_COLORS = ("frame_color", "audio_visualizer_color", "audio_visualizer_color2")
 
@@ -277,6 +320,8 @@ PRESETS = {
         "photo_caption": "none", "photo_tilt": 0, "photo_shadow": False, "corner_radius": 18,
         "scale_multiplier": 1.0, "speed_multiplier": 1.0, "background_mode": "scroll",
         "background_fit": "fill"}),
+    "Deep space": ("New Webb and Hubble images, slowly zooming into the detail. Uses the internet.", {
+        "enable_images": False, "enable_background": True, "background_mode": "space"}),
     "Music": ("A round visualizer over softly scrolling photos.", {
         "enable_images": True, "enable_background": True, "enable_audio_visualizer": True,
         "audio_visualizer_style": "circle", "audio_visualizer_x": 50, "audio_visualizer_y": 50,
@@ -369,7 +414,8 @@ CONFIG_FIELDS = [
                    "# GIFs and videos stay straight."),
     ("photo_shadow", "Soft drop shadow under floating photos."),
     ("background_mode", "scroll = endless left-to-right conveyor, slideshow = one still image\n"
-                        "# at a time on a timer. A still slideshow uses almost no CPU."),
+                        "# at a time on a timer. A still slideshow uses almost no CPU.\n"
+                        "# space = new space telescope images from the internet, zoomed into."),
     ("background_interval_seconds", "Slideshow: seconds each image stays."),
     ("background_transition", "Slideshow: fade, slide_left, slide_right, slide_up, slide_down, zoom,\n"
                               "# cut or random."),
@@ -390,6 +436,40 @@ CONFIG_FIELDS = [
     ("audio_visualizer_opacity", "Opacity in percent (10-100)."),
     ("audio_visualizer_smoothing", "How slowly it falls back after a peak (0-95). 0 = jumpy."),
     ("audio_visualizer_glow", "Soft glow around it. Costs a bit more CPU per redraw."),
+    ("space_webb", "Space telescopes (background_mode = space): show James Webb images."),
+    ("space_hubble", "Show Hubble images."),
+    ("space_other", "Show Euclid, Chandra, Spitzer and other space telescope images."),
+    ("space_ground", "Show images from NOIRLab's telescopes on the ground."),
+    ("space_show_older", "true = new images first, then the whole archive. false = only images\n"
+                         "# from the last space_recent_days days, and older saved ones are deleted."),
+    ("space_recent_days", "How many days an image counts as recent (7-365)."),
+    ("space_check_hours", "Hours between checks for new images (1-72)."),
+    ("space_motion", "wander = zoom in, float, zoom out, float, over and over. still = each\n"
+                     "# image holds still, which uses almost no CPU."),
+    ("space_image_seconds", "Seconds before the next image (20-3600)."),
+    ("space_float_seconds", "About how many seconds it floats between zooms (3-60)."),
+    ("space_speed", "Camera speed in percent (25-300)."),
+    ("space_spin", "Slow spin, in degrees per minute (0-120, 0 = none)."),
+    ("space_closest_zoom", "How far in it may zoom (25-100). 100 = one image pixel per physical\n"
+                           "# screen pixel: full detail, never stretched. Just under 100 keeps stars\n"
+                           "# steadier while it floats."),
+    ("space_show_title", "Show the image's name and release date. The credit always shows,\n"
+                         "# because the images' licence (CC BY 4.0) requires it."),
+    ("space_caption_position", "bottom_right, bottom_left, top_right or top_left."),
+    ("space_fps", "Frame rate while zooming. Each frame redraws the whole screen, so\n"
+                  "# lower = much less CPU."),
+    ("space_gpu", "Draw space images on the graphics chip. Uses far less CPU. Falls back\n"
+                  "# to the processor by itself if there's no suitable one."),
+    ("space_max_megapixels", "Larger images are opened at half size or less, to save memory (20-400)."),
+    ("space_battery", "On battery (with battery_saver_enabled): still = saved images, held still,\n"
+                      "# no downloads. same = no change. off = no background."),
+    ("space_saved_only", "true = never connect, only show images already saved."),
+    ("space_daily_older", "Most older images to download per day (0-100). Beyond that, ones\n"
+                          "# already saved are shown again. New releases don't count."),
+    ("space_daily_download_mb", "Most it may download per day, in MB (50-5000). After that it shows\n"
+                                "# saved images."),
+    ("space_cache_mb", "Disk space for saved images, in MB (100-10000). Least recently shown\n"
+                       "# go first."),
 ]
 
 
@@ -2335,6 +2415,8 @@ class BackgroundLayer:
         return self._bag.pop()
 
     def _top_up_queue(self):
+        if self._mode() == "space":
+            return
         wanted = 1 if self._initialized else 2
         while self.images and len(self._queued) < wanted:
             self._queued.append(_media_pool.submit(
@@ -2508,6 +2590,1173 @@ class BackgroundLayer:
 
 
 # --------------------------------------------------------------------------
+# Space telescopes — new Webb, Hubble and other images straight from the
+# observatories' public feeds, shown as a slow tour that zooms into the detail.
+#
+# Everything from the network is untrusted: only https to the hosts listed here
+# (redirects included), sizes are capped while downloading, files must really be
+# JPEGs of a sane size before they're decoded, names are checked before they
+# touch the disk, and text is only ever painted as plain text.
+#
+# The images are CC BY 4.0, which requires a visible credit, so the credit line
+# isn't optional.
+# --------------------------------------------------------------------------
+SPACE_FEEDS = {
+    "webb": "https://esawebb.org/images/d2d/",
+    "hubble": "https://esahubble.org/images/d2d/",
+    "noirlab": "https://noirlab.edu/public/images/d2d/",
+}
+SPACE_HOSTS = {"esawebb.org", "cdn.esawebb.org", "esahubble.org", "cdn.esahubble.org",
+               "www.esawebb.org", "www.esahubble.org", "noirlab.edu", "storage.noirlab.edu"}
+# Settings switch -> the feeds that carry that telescope's images.
+SPACE_SWITCH_FEEDS = {
+    "space_webb": ("webb",), "space_hubble": ("hubble",),
+    "space_other": ("hubble", "webb"), "space_ground": ("noirlab",),
+}
+SPACE_FEED_LIMIT = 8 * 1024 * 1024
+SPACE_IMAGE_LIMIT = 400 * 1024 * 1024
+SPACE_MAX_ENTRIES = 4000
+SPACE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+SPACE_USER_AGENT = f"FloatingMediaWallpaper/{APP_VERSION}"
+
+
+def space_cache_dir():
+    """In LocalAppData: next to the exe could be a synced or read-only folder."""
+    return Path(os.environ.get("LOCALAPPDATA") or _base_dir) / "FloatingMediaWallpaper" / "space"
+
+
+def _space_url_ok(url):
+    try:
+        parts = urllib.parse.urlsplit(str(url))
+        return (parts.scheme == "https" and parts.hostname in SPACE_HOSTS
+                and parts.port in (None, 443) and not parts.username)
+    except ValueError:
+        return False
+
+
+class _SpaceRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _space_url_ok(newurl):
+            raise urllib.error.URLError("redirected to a site that isn't allowed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_space_opener = urllib.request.build_opener(_SpaceRedirects)
+
+
+def _space_download(url, limit, cancel, write):
+    """Streams url into write(chunk). Raises once it passes limit bytes."""
+    if not _space_url_ok(url):
+        raise ValueError("address isn't one of the known observatories")
+    request = urllib.request.Request(url, headers={"User-Agent": SPACE_USER_AGENT})
+    total = 0
+    with _space_opener.open(request, timeout=30) as response:
+        while True:
+            if cancel():
+                raise InterruptedError("cancelled")
+            chunk = response.read(256 * 1024)
+            if not chunk:
+                return total
+            total += len(chunk)
+            if total > limit:
+                raise ValueError("download is larger than allowed")
+            write(chunk)
+
+
+def _plain_text(value, limit):
+    text = html.unescape(re.sub(r"<[^>]*>", " ", str(value or "")))
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def _space_telescopes(facilities, feed):
+    """Which switches an image belongs to."""
+    found = set()
+    for name in facilities:
+        name = str(name or "").lower()
+        if "webb" in name:
+            found.add("space_webb")
+        elif "hubble" in name:
+            found.add("space_hubble")
+        elif any(word in name for word in ("euclid", "chandra", "spitzer", "xmm", "galex", "herschel")):
+            found.add("space_other")
+    if not found and feed == "noirlab":
+        found.add("space_ground")
+    return sorted(found)
+
+
+def check_space_entry(entry):
+    """True if an entry, from a feed or from our saved list, is safe to use."""
+    try:
+        return (entry["feed"] in SPACE_FEEDS and SPACE_NAME.fullmatch(entry["id"]) is not None
+                and _space_url_ok(entry["url"]) and _space_url_ok(entry["page"])
+                and isinstance(entry["title"], str) and isinstance(entry["credit"], str)
+                and bool(entry["credit"]) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", entry["date"]))
+                and all(isinstance(entry[k], int) and 0 < entry[k] < 10 ** 6 for k in ("width", "height"))
+                and isinstance(entry["size"], int) and entry["size"] >= 0
+                and bool(entry["telescopes"]) and set(entry["telescopes"]) <= set(SPACE_SWITCH_FEEDS))
+    except (KeyError, TypeError):
+        return False
+
+
+def parse_space_feed(data, feed):
+    """Feed JSON -> entries. Only real sky photos carry coordinates, which is
+    what separates them from the artist's impressions, charts and banners."""
+    entries = []
+    for item in data.get("Collections") or []:
+        try:
+            for asset in item.get("Assets") or []:
+                observation = asset.get("ObservationData") or {}
+                if not (observation.get("Spatial") or {}).get("ReferenceValue"):
+                    continue
+                large = [r for r in asset.get("Resources") or [] if r.get("ResourceType") == "Large"]
+                if not large:
+                    continue
+                entry = {
+                    "feed": feed, "id": str(item["ID"]), "url": large[0]["URL"],
+                    "page": item.get("ReferenceURL"), "title": _plain_text(item.get("Title"), 160),
+                    "credit": _plain_text(item.get("Credit"), 800),
+                    "date": str(item.get("PublicationDate"))[:10],
+                    "width": int(large[0]["Dimensions"][0]), "height": int(large[0]["Dimensions"][1]),
+                    "size": int(large[0].get("FileSize") or 0),
+                    "telescopes": _space_telescopes(observation.get("Facility") or [], feed),
+                }
+                if re.search(r"annotat|label+ed|compass|artist", entry["title"], re.I):
+                    continue
+                if check_space_entry(entry):
+                    entries.append(entry)
+                break
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+            continue
+    return entries
+
+
+def space_decode_factor(width, height, max_megapixels):
+    """JPEGs can be decoded at 1/2, 1/4 or 1/8 size, which keeps the huge ones
+    within the memory limit."""
+    for factor in (1, 2, 4, 8):
+        if (width // factor) * (height // factor) <= max_megapixels * 1_000_000:
+            return factor
+    return 0
+
+
+def load_space_image(path, max_megapixels):
+    """Worker thread. A BGR array. Checks the header before decoding anything."""
+    reader = QImageReader(str(path))
+    size = reader.size()
+    if bytes(reader.format()) != b"jpeg" or not size.isValid():
+        raise ValueError("not a JPEG image")
+    factor = space_decode_factor(size.width(), size.height(), max_megapixels)
+    if not factor:
+        raise ValueError("image is too large")
+    flags = {1: cv2.IMREAD_COLOR, 2: cv2.IMREAD_REDUCED_COLOR_2,
+             4: cv2.IMREAD_REDUCED_COLOR_4, 8: cv2.IMREAD_REDUCED_COLOR_8}[factor]
+    # Not cv2.imread: it can't open paths with non-English characters.
+    image = cv2.imdecode(np.fromfile(str(path), np.uint8), flags | cv2.IMREAD_IGNORE_ORIENTATION)
+    if image is None:
+        raise ValueError("image could not be decoded")
+    return image
+
+
+def find_space_spots(image, count, box_w, box_h):
+    """Centers of interesting places, in image pixels: somewhere with structure
+    and colour, not empty sky, and clear of the black areas mosaics have around
+    them. box is how much of the image the closest view shows."""
+    height, width = image.shape[:2]
+    scale = min(1.0, 640 / max(width, height))
+    small = cv2.resize(image, (max(8, round(width * scale)), max(8, round(height * scale))),
+                       interpolation=cv2.INTER_AREA).astype(np.float32)
+    grey = small.mean(axis=2)
+    colour = small.max(axis=2) - small.min(axis=2)
+    detail = np.abs(grey - cv2.GaussianBlur(grey, (0, 0), 3))
+    # Capped, or one blazing star would outweigh a whole nebula.
+    score = np.minimum(detail, 25) * 2 + np.minimum(grey, 140) * 0.35 + np.minimum(colour, 90) * 0.5
+    box = (max(3, round(box_w * scale)) | 1, max(3, round(box_h * scale)) | 1)
+    score = cv2.blur(score, box)
+    empty = cv2.blur((grey < 2).astype(np.float32), box, borderType=cv2.BORDER_REPLICATE)
+    score *= np.clip(1.0 - empty * 3, 0.0, 1.0)
+
+    # Keep the closest view inside the image.
+    mx = min(small.shape[1] // 2 - 1, box[0] // 2)
+    my = min(small.shape[0] // 2 - 1, box[1] // 2)
+    allowed = np.zeros_like(score)
+    allowed[my:small.shape[0] - my, mx:small.shape[1] - mx] = 1
+    score = score * allowed + allowed * 1e-3
+
+    spots, first = [], 0.0
+    reach = max(box[0], small.shape[1] * 0.16), max(box[1], small.shape[0] * 0.16)
+    yy, xx = np.mgrid[0:small.shape[0], 0:small.shape[1]]
+    for _ in range(count):
+        best = float(score.max())
+        if best <= 0 or (spots and best < first * 0.55):
+            break  # only dull corners left: fewer stops is better
+        first = best if not spots else first
+        # Any of the near-best places, so the same image gives a new tour each time.
+        ys, xs = np.nonzero(score >= best * 0.85)
+        pick = random.randrange(len(ys))
+        y, x = int(ys[pick]), int(xs[pick])
+        spots.append(((x + 0.5) / scale, (y + 0.5) / scale))
+        score[((xx - x) / reach[0]) ** 2 + ((yy - y) / reach[1]) ** 2 < 1] = 0
+    return spots or [(width / 2, height / 2)]
+
+
+class SpaceGpu:
+    """Draws frames on the graphics chip through OpenCV's OpenCL support: about a
+    third of the CPU cost, with the same result. Anything going wrong switches it
+    off until the next start, and the processor draws instead. Used from one thread."""
+
+    def __init__(self):
+        self.failed = False
+        self._checked = False
+        self._blocks = {}  # id of a level -> (level, x0, y0, x1, y1, uploaded part)
+
+    def available(self):
+        if not self._checked and not self.failed:
+            self._checked = True
+            try:
+                self.failed = not (cv2.ocl.haveOpenCL()
+                                   and cv2.ocl.Device.getDefault().type() == cv2.ocl.Device_TYPE_GPU)
+            except Exception:
+                self.failed = True
+            print(f"[space] Drawing on the {'processor' if self.failed else 'graphics chip'}")
+        return not self.failed
+
+    def forget(self):
+        self._blocks = {}
+
+    def warp(self, pixels, matrix, area, size):
+        """Like warpAffine. area is the part of pixels the frame shows. What's
+        uploaded has some room around it, so it lasts for several seconds."""
+        x0, y0, x1, y1 = area
+        block = self._blocks.get(id(pixels))
+        if block is None or not (block[1] <= x0 and block[2] <= y0 and block[3] >= x1 and block[4] >= y1):
+            room_x, room_y = (x1 - x0) // 8, (y1 - y0) // 8
+            bx0, by0 = max(0, x0 - room_x), max(0, y0 - room_y)
+            bx1, by1 = min(pixels.shape[1], x1 + room_x), min(pixels.shape[0], y1 + room_y)
+            while len(self._blocks) > 3:  # two images fading, two steps each
+                self._blocks.pop(next(iter(self._blocks)))
+            self._blocks.pop(id(pixels), None)
+            part = np.ascontiguousarray(pixels[by0:by1, bx0:bx1])
+            block = self._blocks[id(pixels)] = (pixels, bx0, by0, bx1, by1, cv2.UMat(part))
+        matrix = matrix.copy()
+        matrix[:, 2] -= (block[1], block[2])
+        # No borderMode: with BORDER_REPLICATE OpenCV quietly uses the processor
+        # instead. Views never leave the image, so there's no border to see.
+        frame = cv2.warpAffine(block[5], matrix, size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+        return cv2.cvtColor(frame, cv2.COLOR_BGR2BGRA).get()
+
+
+class SpaceTour:
+    """One image, the camera's wandering path over it, and the pixels it needs.
+
+    A view is (center x, center y, width, angle), in image pixels and radians.
+    Its height follows from the screen's shape. Magnification is screen pixels per
+    image pixel, and it never goes above 1: at 1 every physical screen pixel
+    shows its own image pixel, the most detail there is. Beyond that the image
+    would only be stretched. The app is DPI aware and draws in physical pixels,
+    so this holds on a high-DPI screen too.
+
+    The path is zoom in, float, zoom out, float, to one place after another. It's
+    laid out at a steady pace, then smoothed over a few seconds, so the camera
+    eases through every change and never stops dead. Meanwhile it slowly spins. A
+    tilted screen needs more image around it, so how wide it may go depends on the
+    angle: _fit keeps every view's corners inside the image.
+
+    The image is kept as half-size steps, and a frame is drawn from the one just
+    above its magnification, so stars don't shimmer as it zooms out."""
+
+    SAMPLES = 20  # path points per second
+    SMOOTH_SECONDS = 3.0
+    ZOOM_RATE = 0.05  # how fast the size changes: 5% a second
+    FLOAT_PIXELS = 12.0  # screen pixels a second while floating
+    TILE = 256
+    EXIT_ZOOM = 1.3
+
+    def __init__(self, image, entry, view_w, view_h, seconds, float_seconds, speed, closest, spin=0.0,
+                 still=False):
+        self.entry = entry
+        self.still = still
+        self.view = (view_w, view_h)
+        height, width = image.shape[:2]
+        self.image_size = (width, height)
+        self.widest = max(view_w / width, view_h / height)  # the image just fills the screen
+        if self.widest > 1.0:
+            raise ValueError("image is smaller than the screen")
+        self.deepest = max(self.widest, min(1.0, closest))
+        self.closest_w = view_w / self.deepest
+        self.wide_step = max(0, math.floor(-math.log2(self.widest) + 1e-9))
+        spots = find_space_spots(image, 8, self.closest_w, view_h / self.deepest)
+        if still:
+            self._path = np.array([self._fit(*spots[0], view_w / self.widest, 0.0)])
+        else:
+            self._path = self._wander(spots, seconds, float_seconds, speed,
+                                      self._spin_for(math.radians(spin) / 60, seconds))
+        self._build_levels(image)
+
+    # ---- the path
+    def _bounds(self, angle):
+        """Width and height of the box around a tilted view, per unit of its width."""
+        c, s, shape = np.abs(np.cos(angle)), np.abs(np.sin(angle)), self.view[1] / self.view[0]
+        return c + shape * s, s + shape * c
+
+    def _max_w(self, angle):
+        across, down = self._bounds(angle)
+        return np.minimum(self.image_size[0] / across, self.image_size[1] / down)
+
+    def _fit(self, cx, cy, w, angle):
+        """The nearest view that stays inside the image. Takes arrays too."""
+        across, down = self._bounds(angle)
+        w = np.minimum(w, self._max_w(angle))
+        half_w, half_h = w * across / 2, w * down / 2
+        cx = np.minimum(np.maximum(cx, half_w), np.maximum(half_w, self.image_size[0] - half_w))
+        cy = np.minimum(np.maximum(cy, half_h), np.maximum(half_h, self.image_size[1] - half_h))
+        return cx, cy, w, angle
+
+    def _spin_for(self, rate, seconds):
+        """Radians a second. The angle swings through level halfway, and spins
+        less on an image too small to be tilted that far and still be zoomed."""
+        for part in (1.0, 0.6, 0.3, 0.15):
+            angles = np.linspace(0, rate * part * seconds / 2, 30)
+            if self._max_w(angles).min() >= self.closest_w * 1.25:
+                return rate * part * random.choice((-1, 1))
+        return 0.0
+
+    def _wander(self, spots, seconds, float_seconds, speed, spin):
+        def angle_at(count):
+            return spin * (count / self.SAMPLES - seconds / 2)
+
+        def fit(cx, cy, w):
+            return self._fit(cx, cy, w, angle_at(len(points)))[:3]
+
+        def move(target):
+            (ax, ay, aw), (bx, by, bw) = points[-1], target
+            zoom = abs(math.log(bw / aw)) / (self.ZOOM_RATE * speed)
+            across = math.hypot(bx - ax, by - ay) / max(aw, bw) * self.view[0]
+            # Zooming toward a corner moves the far corner twice as fast as
+            # zooming toward the middle, so take longer over it.
+            room = abs(aw - bw) / 2 / max(aw, bw) * self.view[0]
+            zoom *= 1 + min(1.0, across / max(room, 1.0)) * 0.6
+            count = max(1, round(max(zoom, across / (40.0 * speed), 1.0) * self.SAMPLES))
+            for i in range(1, count + 1):
+                t = i / count
+                # Even zooming: the size changes by the same factor each second,
+                # and the view closes in on its target rather than passing it.
+                w = aw * (bw / aw) ** t
+                if abs(bw - aw) > 1e-6 * aw:
+                    t = (w - aw) / (bw - aw)
+                points.append((ax + (bx - ax) * t, ay + (by - ay) * t, w))
+
+        def float_about():
+            """Drift a little, in whichever direction has room."""
+            hold = float_seconds * random.uniform(0.75, 1.35)
+            cx, cy, w = points[-1]
+            reach = self.FLOAT_PIXELS * speed * hold * w / self.view[0]
+            there, gone = points[-1], -1.0
+            first = random.uniform(0, math.tau)
+            for i in range(6):
+                heading = first + i * math.tau / 6
+                x, y, _ = fit(cx + math.cos(heading) * reach, cy + math.sin(heading) * reach, w)
+                if math.hypot(x - cx, y - cy) > gone * 1.2 + 0.5:
+                    there, gone = (x, y, w), math.hypot(x - cx, y - cy)
+            count = max(1, round(hold * self.SAMPLES))
+            for i in range(1, count + 1):
+                points.append(tuple(a + (b - a) * i / count for a, b in zip((cx, cy, w), there)))
+
+        def wide_view(spot):
+            """A wider view with both this one and, if it fits, the next spot."""
+            cx, cy, w = points[-1]
+            shape = self.view[1] / self.view[0]
+            left, right = min(cx - w / 2, spot[0] - self.closest_w / 2), max(cx + w / 2, spot[0] + self.closest_w / 2)
+            top = min(cy - w * shape / 2, spot[1] - self.closest_w * shape / 2)
+            bottom = max(cy + w * shape / 2, spot[1] + self.closest_w * shape / 2)
+            both = max(right - left, (bottom - top) / shape)
+            wider = max(both, w * random.uniform(1.6, 3.0))
+            if both <= self._max_w(angle_at(len(points))):
+                return fit((left + right) / 2, (top + bottom) / 2, wider)
+            return fit(cx, cy, wider)
+
+        points = []
+        points.append(fit(*spots[0], self.view[0] / self.widest))
+        left = list(spots)
+        spot = left.pop(0)
+        while len(points) < seconds * self.SAMPLES:
+            move(fit(*spot, self.closest_w * random.uniform(1.0, 1.25)))
+            float_about()
+            if not left:
+                left = [other for other in spots if other != spot] or list(spots)
+            spot = left.pop(random.randrange(len(left)))
+            move(wide_view(spot))
+            float_about()
+        path = np.array(points[:max(2, round(seconds * self.SAMPLES))])
+        angles = angle_at(np.arange(len(path)))
+        path = self._smoothed(np.column_stack(self._fit(*path.T, angles)))
+        return np.column_stack(self._fit(*path.T))
+
+    def _smoothed(self, points):
+        size = int(self.SMOOTH_SECONDS * self.SAMPLES) | 1
+        # Room to ease in from, and out to, a standstill.
+        points = np.pad(points, ((size, size), (0, 0)), mode="edge")
+        for _ in range(2):
+            padded = np.pad(points, ((size // 2, size // 2), (0, 0)), mode="edge")
+            total = np.cumsum(np.vstack([np.zeros((1, 4)), padded]), axis=0)
+            points = (total[size:] - total[:-size]) / size
+        return points
+
+    def position(self, seconds):
+        """The view at a time. It comes to rest at the end of the path, then
+        wanders back along it, so it can go on for as long as it's needed."""
+        last = len(self._path) - 1
+        if last == 0:
+            return tuple(self._path[0])
+        at = max(0.0, seconds * self.SAMPLES) % (2 * last)
+        at = min(at, 2 * last - at)
+        i = min(int(at), last - 1)
+        return tuple(self._path[i] + (self._path[i + 1] - self._path[i]) * (at - i))
+
+    def zoomed(self, view, factor):
+        """view zoomed about its center by factor, within what's allowed."""
+        return self._fit(view[0], view[1], max(view[2] / factor, self.closest_w), view[3])
+
+    def exit_zoom(self, seconds, fade):
+        """How to zoom while fading away, starting now: further in if there's
+        detail left, otherwise out. 1 = just keep wandering."""
+        if self.still:
+            return 1.0
+        for factor in (self.EXIT_ZOOM, 1 / self.EXIT_ZOOM, self.EXIT_ZOOM ** 0.5, self.EXIT_ZOOM ** -0.5):
+            for part in (0.25, 0.5, 0.75, 1.0):
+                view = self.position(seconds + fade * part)
+                if not (self.closest_w <= view[2] / factor ** part <= self._max_w(view[3])
+                        and self._covered(self.zoomed(view, factor ** part))):
+                    break
+            else:
+                return factor
+        return 1.0
+
+    # ---- the pixels
+    def _step_for(self, w):
+        wanted = math.floor(-math.log2(min(1.0, self.view[0] / w)) + 1e-9)
+        return min(self.wide_step, max(0, wanted))
+
+    def _tiles(self, view, step, around=4):
+        """The tiles of a step a view touches, with a little around it."""
+        sx, sy = self._scales[step]
+        rows, columns = self._have[step].shape
+        across, down = self._bounds(view[3])
+        half_w, half_h = view[2] * across / 2, view[2] * down / 2
+        return (slice(max(0, int((view[1] - half_h) * sy - around) // self.TILE),
+                      min(rows, int((view[1] + half_h) * sy + around) // self.TILE + 1)),
+                slice(max(0, int((view[0] - half_w) * sx - around) // self.TILE),
+                      min(columns, int((view[0] + half_w) * sx + around) // self.TILE + 1)))
+
+    def _covered(self, rect):
+        step = self._step_for(rect[2])
+        return step == self.wide_step or bool(self._have[step][self._tiles(rect, step)].all())
+
+    def _build_levels(self, image):
+        width, height = self.image_size
+        self._levels, self._scales, self._have = [], [], []
+        level, full = image, []
+        for step in range(self.wide_step + 1):
+            if step:
+                level = cv2.resize(level, (max(1, level.shape[1] // 2), max(1, level.shape[0] // 2)),
+                                   interpolation=cv2.INTER_AREA)
+            full.append(level)
+            self._scales.append((level.shape[1] / width, level.shape[0] / height))
+            self._have.append(np.zeros((-(-level.shape[0] // self.TILE), -(-level.shape[1] // self.TILE)), bool))
+        for rect in self._path[::5]:
+            # Both steps around the moment it changes from one to the other.
+            for step in {self._step_for(rect[2] * near) for near in (0.97, 1.0, 1.03)}:
+                # More than is checked for later: it moves between these points.
+                self._have[step][self._tiles(rect, step, around=40)] = True
+        for step, level in enumerate(full):
+            if step == self.wide_step or self._have[step].mean() > 0.8:
+                self._have[step][:] = True
+                self._levels.append(level)
+                continue
+            # Deep steps only keep what the path visits: a 100-megapixel image
+            # would otherwise hold 300 MB. Windows gives fresh zeroed memory
+            # real pages only where it's written, so the gaps cost nothing.
+            sparse = np.zeros(level.shape, np.uint8)
+            t = self.TILE
+            for row, column in zip(*np.nonzero(self._have[step])):
+                area = slice(row * t, (row + 1) * t), slice(column * t, (column + 1) * t)
+                sparse[area] = level[area]
+            self._levels.append(sparse)
+
+    def memory_bytes(self):
+        return sum(round(level.nbytes * have.mean()) for level, have in zip(self._levels, self._have))
+
+    def render_into(self, frame, view, top, bottom, gpu=None):
+        """Draws screen rows top to bottom of a view into a BGRA array. Any
+        thread, except with gpu, which belongs to one."""
+        step = self._step_for(view[2])
+        while step < self.wide_step and not self._have[step][self._tiles(view, step)].all():
+            step += 1
+        pixels, (sx, sy) = self._levels[step], self._scales[step]
+        size = view[2] / self.view[0]
+        c, s = math.cos(view[3]) * size, math.sin(view[3]) * size
+        # Screen pixel centers -> image -> pixel centers of this step.
+        matrix = np.array([[c * sx, -s * sx, 0.0], [s * sy, c * sy, 0.0]])
+        middle = np.array([(self.view[0] - 1) / 2, (self.view[1] - 1) / 2 - top])
+        matrix[:, 2] = np.array([view[0] * sx - 0.5, view[1] * sy - 0.5]) - matrix[:, :2] @ middle
+        # Only hand over the visible part: warpAffine can't take an image over
+        # 32,767 pixels wide, and some of these are.
+        right, low = self.view[0] - 1, bottom - top - 1
+        corners = matrix @ np.array([[0, right, 0, right], [0, 0, low, low], [1, 1, 1, 1]], float)
+        x0, y0 = np.maximum(0, np.floor(corners.min(axis=1)).astype(int) - 1)
+        x1, y1 = np.ceil(corners.max(axis=1)).astype(int) + 2
+        x1, y1 = min(pixels.shape[1], max(x0 + 1, x1)), min(pixels.shape[0], max(y0 + 1, y1))
+        if gpu is not None:
+            frame[top:bottom] = gpu.warp(pixels, matrix, (x0, y0, x1, y1), (self.view[0], bottom - top))
+            return
+        part = pixels[y0:y1, x0:x1]
+        matrix[:, 2] -= (x0, y0)
+        strip = cv2.warpAffine(part, matrix, (self.view[0], bottom - top), borderMode=cv2.BORDER_REPLICATE,
+                               flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+        frame[top:bottom] = cv2.cvtColor(strip, cv2.COLOR_BGR2BGRA)
+
+    def render(self, view):
+        frame = np.empty((self.view[1], self.view[0], 4), np.uint8)
+        self.render_into(frame, view, 0, self.view[1])
+        return frame
+
+
+class SpaceFeed:
+    """Finds, downloads and prepares images on its own thread, one tour ahead.
+    Works from what's saved when there's no internet."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.folder = space_cache_dir()
+        self._wake = threading.Condition()
+        self._thread = None
+        self._stop = False
+        self._view = None
+        self._ready = None
+        self._loaded = False
+        self._entries = {}  # "feed_id" -> entry
+        self._seen = []  # keys, oldest first
+        self._bad = set()
+        self._checked = 0.0
+        self._tried = 0.0
+        self._used_day, self._used_bytes, self._used_older = "", 0, 0
+        self.saving = False  # on battery: only saved images, held still
+        self._showing = None
+        self.message = ""
+        self.offline = False
+
+    # ---- called from the GUI thread
+    def start(self, view):
+        with self._wake:
+            if view != self._view:
+                self._view, self._ready = view, None
+            self._stop = False
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, daemon=True, name="space")
+                self._thread.start()
+            self._wake.notify_all()
+
+    def stop(self):
+        with self._wake:
+            self._stop, self._ready = True, None
+            self._wake.notify_all()
+
+    def take_tour(self):
+        with self._wake:
+            tour, self._ready = self._ready, None
+            if tour is not None and not (self.wanted(tour.entry) and tour.view == self._view):
+                tour = None
+            if tour is not None:
+                self._showing = self._key(tour.entry)
+            self._wake.notify_all()
+            return tour
+
+    def check_now(self):
+        with self._wake:
+            self._checked = self._tried = 0.0
+            self._wake.notify_all()
+
+    def settings_changed(self):
+        """Drop what was prepared under other settings, and don't sit out a retry wait."""
+        with self._wake:
+            self._ready = None
+            self._wake.notify_all()
+
+    def status(self):
+        lines = [self.message] if self.message else []
+        if self._checked:
+            count = sum(1 for _ in self.folder.glob("*.jpg"))
+            lines.append(f"Last checked {datetime.fromtimestamp(self._checked):%d %B, %H:%M}. "
+                         f"{self._used_today() / 1e6:.0f} MB downloaded today, "
+                         f"{count} images saved.")
+        return "\n".join(lines)
+
+    # ---- choosing
+    @staticmethod
+    def _key(entry):
+        return f"{entry['feed']}_{entry['id']}"
+
+    def _path(self, entry):
+        return self.folder / f"{self._key(entry)}.jpg"
+
+    def wanted(self, entry):
+        return all(self.cfg.get(switch) for switch in entry["telescopes"])
+
+    def _is_recent(self, entry):
+        try:
+            age = datetime.now() - datetime.strptime(entry["date"], "%Y-%m-%d")
+        except ValueError:
+            return False
+        return age.days <= self.cfg.get("space_recent_days", 60)
+
+    def _zoom_range(self, entry):
+        """How far this image can be zoomed on this screen. Below 1 it's too small."""
+        factor = space_decode_factor(entry["width"], entry["height"],
+                                     self.cfg.get("space_max_megapixels", 100))
+        if not factor:
+            return 0.0
+        return min(entry["width"] / factor / self._view[0], entry["height"] / factor / self._view[1])
+
+    def pool(self, any_age=False):
+        """Entries the current settings allow, newest first, without the copies
+        the two ESA sites share."""
+        found, taken = [], set()
+        for entry in sorted(self._entries.values(), key=lambda e: e["date"], reverse=True):
+            same = (entry["title"].lower(), entry["width"], entry["height"])
+            if same in taken or self._key(entry) in self._bad or not self.wanted(entry):
+                continue
+            taken.add(same)
+            found.append(entry)
+        zoomable = [e for e in found if self._zoom_range(e) >= 1.5]
+        found = zoomable or [e for e in found if self._zoom_range(e) >= 1.0]
+        if not (any_age or self.cfg.get("space_show_older", True)):
+            # Nothing that new yet: the latest few beat a black screen.
+            found = [e for e in found if self._is_recent(e)] or found[:5]
+        return found
+
+    def _choose(self):
+        if not any(self.cfg.get(switch) for switch in SPACE_SWITCH_FEEDS):
+            raise LookupError("No telescopes are switched on.")
+        pool = self.pool()
+        if not pool:
+            raise LookupError("No images from the telescopes you picked are big enough for this screen."
+                              if self._entries else "No image list yet.")
+        saved = {self._key(e) for e in pool if self._path(e).exists()}
+        left = self._download_left()
+        allowed = not (self.offline or self._no_network())
+        older = self._older_today() < self.cfg.get("space_daily_older", 10) or not saved
+        usable = [e for e in pool if self._key(e) in saved or
+                  (allowed and (e["size"] or 2e7) <= left and (older or self._is_recent(e)))]
+        if not usable:  # an older one that's saved beats a black screen
+            usable = [e for e in self.pool(any_age=True) if self._path(e).exists()]
+        if not usable and self._no_network():
+            raise LookupError("No images are saved yet, and downloading is off" +
+                              (" on battery." if self.saving else "."))
+        if not usable:
+            raise LookupError("Can't reach the telescope sites, and nothing is saved yet." if self.offline
+                              else "Today's download limit is reached, and nothing suitable is saved.")
+        seen = set(self._seen)
+        new = [e for e in usable if self._key(e) not in seen and self._is_recent(e)]
+        if not saved:  # something quick first, so the screen isn't black for long
+            quick = [e for e in (new or usable) if 0 < e["size"] < 15e6]
+            if quick:
+                return quick[0]
+        if new:
+            return new[0]
+        shown_lately = set(self._seen[-min(60, len(usable) // 2):]) if len(usable) > 1 else set()
+        return random.choice([e for e in usable if self._key(e) not in shown_lately] or usable)
+
+    # ---- network and disk, on the worker
+    def _cancelled(self):
+        return self._stop
+
+    def _no_network(self):
+        return self.saving or bool(self.cfg.get("space_saved_only"))
+
+    def _used_today(self):
+        return self._used_bytes if self._used_day == f"{datetime.now():%Y-%m-%d}" else 0
+
+    def _older_today(self):
+        return self._used_older if self._used_day == f"{datetime.now():%Y-%m-%d}" else 0
+
+    def _download_left(self):
+        return self.cfg.get("space_daily_download_mb", 500) * 1_000_000 - self._used_today()
+
+    def _count_download(self, size, older=0):
+        used, used_older = self._used_today(), self._older_today()
+        self._used_day = f"{datetime.now():%Y-%m-%d}"
+        self._used_bytes, self._used_older = used + size, used_older + older
+
+    def _load(self):
+        self._loaded = True
+        self.folder.mkdir(parents=True, exist_ok=True)
+        for leftover in self.folder.glob("*.part"):
+            leftover.unlink(missing_ok=True)
+        try:
+            data = json.loads((self.folder / "index.json").read_text(encoding="utf-8"))
+            self._entries = {self._key(e): e for e in data.get("entries", []) if check_space_entry(e)}
+            self._seen = [str(k) for k in data.get("seen", [])][-SPACE_MAX_ENTRIES:]
+            self._checked = min(time.time(), float(data.get("checked", 0)))
+            self._used_day, self._used_bytes = str(data.get("day", "")), max(0, int(data.get("bytes", 0)))
+            self._used_older = max(0, int(data.get("older", 0)))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            print(f"[space] Saved image list could not be read, starting a new one: {e}")
+
+    def _save(self):
+        data = {"entries": list(self._entries.values()), "seen": self._seen, "checked": self._checked,
+                "day": self._used_day, "bytes": self._used_bytes, "older": self._used_older}
+        temp = self.folder / "index.json.part"
+        temp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(temp, self.folder / "index.json")
+
+    def _fetch_page(self, feed, page):
+        chunks = []
+        url = SPACE_FEEDS[feed] + (f"?page={page}" if page > 1 else "")
+        self._count_download(_space_download(url, SPACE_FEED_LIMIT, self._cancelled, chunks.append))
+        data = json.loads(b"".join(chunks).decode("utf-8"))
+        for entry in parse_space_feed(data, feed):
+            self._entries[self._key(entry)] = entry
+        return max(1, math.ceil(int(data.get("Count") or 0) / 100))
+
+    def _refresh(self):
+        if self._no_network():
+            return
+        feeds = {f for switch, names in SPACE_SWITCH_FEEDS.items() if self.cfg.get(switch) for f in names}
+        missing = {f for f in feeds if not any(e["feed"] == f for e in self._entries.values())}
+        now = time.time()
+        due = now - self._checked > self.cfg.get("space_check_hours", 6) * 3600
+        if not (due or missing) or now - self._tried < 60:
+            return
+        self._tried = now
+        if not self._showing:
+            self.message = "Looking for the newest telescope images..."
+        failed = None
+        for feed in sorted(feeds if due else missing):
+            try:
+                pages = self._fetch_page(feed, 1)
+                if self.cfg.get("space_show_older", True) and pages > 1:
+                    # A different slice of the archive each time.
+                    self._fetch_page(feed, random.randint(2, pages))
+            except InterruptedError:
+                raise
+            except Exception as e:
+                failed = e
+                print(f"[space] Could not check the {feed} feed: {e}")
+        self.offline = failed is not None
+        if failed is None:
+            self._checked = now
+        if len(self._entries) > SPACE_MAX_ENTRIES:
+            newest = sorted(self._entries.items(), key=lambda kv: kv[1]["date"], reverse=True)
+            self._entries = dict(newest[:SPACE_MAX_ENTRIES])
+        self._save()
+
+    def _obtain(self, entry):
+        path = self._path(entry)
+        if path.exists():
+            os.utime(path)  # most recently used: last to be cleared
+            return path
+        if not self._showing:
+            self.message = f"Downloading \"{entry['title']}\" ({entry['size'] / 1e6:.0f} MB)..."
+        temp = path.with_suffix(".part")
+        received = 0
+        limit = int(min(SPACE_IMAGE_LIMIT, self._download_left()))
+        try:
+            with open(temp, "wb") as file:
+                def write(chunk):
+                    nonlocal received
+                    received += len(chunk)
+                    file.write(chunk)
+                _space_download(entry["url"], limit, self._cancelled, write)
+            os.replace(temp, path)
+        finally:
+            self._count_download(received, older=0 if self._is_recent(entry) else 1)
+            temp.unlink(missing_ok=True)
+        self._tidy(keep=path)
+        return path
+
+    def _tidy(self, keep):
+        """Keeps the saved images within their limit, oldest use first, and
+        clears older ones if only recent images are wanted."""
+        files = sorted(self.folder.glob("*.jpg"), key=lambda f: f.stat().st_mtime)
+        if not self.cfg.get("space_show_older", True):
+            allowed = {self._path(e) for e in self.pool()}
+            for file in [f for f in files if f not in allowed and f != keep]:
+                file.unlink(missing_ok=True)
+                files.remove(file)
+        total = sum(f.stat().st_size for f in files)
+        for file in files:
+            if total <= self.cfg.get("space_cache_mb", 1000) * 1_000_000:
+                break
+            if file != keep:
+                total -= file.stat().st_size
+                file.unlink(missing_ok=True)
+
+    def _prepare(self):
+        self._refresh()
+        entry = self._choose()
+        key = self._key(entry)
+        view = self._view
+        try:
+            path = self._obtain(entry)
+            self.offline = False
+            image = load_space_image(path, self.cfg.get("space_max_megapixels", 100))
+            tour = SpaceTour(image, entry, view[0], view[1],
+                             min(300, self.cfg.get("space_image_seconds", 120)) + SpaceLayer.FADE_SECONDS,
+                             self.cfg.get("space_float_seconds", 12.0), self.cfg.get("space_speed", 100) / 100.0,
+                             self.cfg.get("space_closest_zoom", 95) / 100.0, self.cfg.get("space_spin", 20),
+                             still=self.saving or self.cfg.get("space_motion") == "still")
+        except InterruptedError:
+            raise
+        except (urllib.error.HTTPError, ValueError, cv2.error, MemoryError) as e:
+            # This image is the problem, not the connection.
+            print(f"[space] Skipping '{entry['title']}': {e}")
+            self._bad.add(key)
+            self._path(entry).unlink(missing_ok=True)
+            return None
+        except OSError:
+            self.offline = True
+            raise
+        self._seen = [k for k in self._seen if k != key] + [key]
+        self._save()
+        return tour
+
+    def _run(self):
+        me = threading.current_thread()
+        while True:
+            with self._wake:
+                while self._ready is not None and not self._stop:
+                    self._wake.wait()
+                if self._stop:
+                    if self._thread is me:
+                        self._thread = None
+                    return
+                settings = space_settings(self.cfg)
+            pause = 0
+            try:
+                if not self._loaded:
+                    self._load()
+                tour = self._prepare()
+                with self._wake:
+                    if tour is None:
+                        pause = 1
+                    elif settings == space_settings(self.cfg) and tour.view == self._view and not self._stop:
+                        self._ready = tour
+                        self.message = ""
+            except InterruptedError:
+                continue
+            except LookupError as e:
+                self.message = str(e)
+                pause = 60
+            except Exception as e:
+                print(f"[space] {type(e).__name__}: {e}")
+                self.message = "Can't reach the telescope sites right now. Trying again soon."
+                pause = 5 if any(self.folder.glob("*.jpg")) else 60
+            if pause:
+                with self._wake:
+                    if not self._stop:
+                        self._wake.wait(pause)
+
+
+def space_settings(cfg):
+    """What a prepared image depends on."""
+    return tuple(cfg.get(key) for key in (
+        "space_webb", "space_hubble", "space_other", "space_ground", "space_show_older",
+        "space_recent_days", "space_saved_only", "space_motion", "space_float_seconds", "space_speed", "space_spin",
+        "space_closest_zoom", "space_max_megapixels"))
+
+
+def render_space_caption(title, detail, max_width, scale):
+    """Title and credit on a soft dark plate. Painted as plain text only."""
+    title_font, detail_font = QFont("Segoe UI"), QFont("Segoe UI")
+    title_font.setPixelSize(round(15 * scale))
+    title_font.setWeight(QFont.DemiBold)
+    detail_font.setPixelSize(round(11 * scale))
+    pad = round(10 * scale)
+    flags = int(Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignTop)
+    blocks, width, height = [], 0, pad
+    for text, font, colour in ((title, title_font, QColor(255, 255, 255, 235)),
+                               (detail, detail_font, QColor(255, 255, 255, 190))):
+        if not text:
+            continue
+        bounds = QFontMetrics(font).boundingRect(QRect(0, 0, round(max_width) - pad * 2, 10000), flags, text)
+        blocks.append((text, font, colour, height, bounds.height()))
+        width, height = max(width, bounds.width() + 2), height + bounds.height() + round(2 * scale)
+    pixmap = QPixmap(width + pad * 2, height + pad)
+    pixmap.fill(Qt.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(0, 0, 0, 110))
+    p.drawRoundedRect(QRectF(pixmap.rect()), 6 * scale, 6 * scale)
+    for text, font, colour, top, block_height in blocks:
+        p.setFont(font)
+        p.setPen(colour)
+        p.drawText(QRect(pad, top, width, block_height + 2), flags, text)
+    p.end()
+    return pixmap
+
+
+class SpacePicture:
+    """One image on screen: its tour, its graphics item and the frame being drawn."""
+
+    STRIPS = 3  # a frame is drawn in this many pieces at once, so it's ready in time
+
+    def __init__(self, tour, item, pool, gpu_pool, gpu):
+        self.tour, self.item, self._pool = tour, item, pool
+        self._gpu_pool, self._gpu = gpu_pool, gpu
+        self.time = 0.0
+        self.drawn = None  # the view on screen
+        self._job = None
+        self._exit = None  # (zoom factor, start time, seconds) while leaving
+
+    def leave(self, seconds):
+        self._exit = (self.tour.exit_zoom(self.time, seconds), self.time, seconds)
+
+    def view(self):
+        rect = self.tour.position(self.time)
+        if self._exit and self._exit[0] != 1.0:
+            factor, since, seconds = self._exit
+            t = min(1.0, (self.time - since) / seconds)
+            rect = self.tour.zoomed(rect, factor ** (t * t * (2 - t)))
+        return rect
+
+    def request(self, use_gpu):
+        rect = self.view()
+        if self._job is not None or rect == self.drawn:
+            return
+        width, height = self.tour.view
+        image = QImage(width, height, QImage.Format_RGB32)
+        bits = image.bits()
+        bits.setsize(image.byteCount())
+        frame = np.frombuffer(bits, np.uint8).reshape(height, width, 4)
+        if use_gpu and not self._gpu.failed:
+            self._job = ([self._gpu_pool.submit(self._draw_gpu, image, self.tour, frame, rect, self._gpu)], image, rect)
+            return
+        edges = [height * i // self.STRIPS for i in range(self.STRIPS + 1)]
+        jobs = [self._pool.submit(self._draw, image, self.tour, frame, rect, a, b)
+                for a, b in zip(edges, edges[1:])]
+        self._job = (jobs, image, rect)
+
+    @staticmethod
+    def _draw(_image, tour, frame, rect, top, bottom):
+        """frame is the image's own memory and doesn't keep it alive. Holding
+        _image here does, even if this picture is dropped mid-draw."""
+        tour.render_into(frame, rect, top, bottom)
+
+    @staticmethod
+    def _draw_gpu(_image, tour, frame, rect, gpu):
+        if gpu.available():
+            try:
+                tour.render_into(frame, rect, 0, len(frame), gpu)
+                return
+            except Exception as e:
+                print(f"[space] Graphics chip drawing failed, using the processor: {e}")
+                gpu.failed = True
+                gpu.forget()
+        tour.render_into(frame, rect, 0, len(frame))
+
+    def collect(self):
+        if self._job is None or not all(job.done() for job in self._job[0]):
+            return
+        (jobs, image, rect), self._job = self._job, None
+        for job in jobs:
+            job.result()
+        self.item.setPixmap(QPixmap.fromImage(image))
+        self.item.setVisible(True)
+        self.drawn = rect
+
+
+class SpaceLayer:
+    """Plays SpaceFeed's tours as the background, changing image on a timer with
+    a slow fade that keeps zooming. Frames are drawn on worker threads. With
+    still images, nothing is redrawn between changes."""
+
+    FADE_SECONDS = 6.0
+    STILL_FADE_SECONDS = 2.5
+    MARGIN = 16
+
+    def __init__(self, scene, rect: QRectF, cfg):
+        self.cfg = cfg
+        self.rect = rect
+        self.caption_area = QRectF(rect)
+        self.feed = SpaceFeed(cfg)
+        self.active = False
+        self.saving = False  # on battery
+        self.current = self.leaving = None  # SpacePictures
+        self._skip = False
+        self._since_drawn = 0.0
+        self._fade = None
+        self._caption_key = None
+        self._settings = space_settings(cfg)
+        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=SpacePicture.STRIPS,
+                                                           thread_name_prefix="space-draw")
+        self._gpu = SpaceGpu()
+        self._gpu_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="space-gpu")
+        self.items = [QGraphicsPixmapItem(), QGraphicsPixmapItem()]
+        self.caption = QGraphicsPixmapItem()
+        for item, z in zip(self.items + [self.caption], (-10, -9, 45)):
+            item.setZValue(z)
+            item.setVisible(False)
+            item.setAcceptedMouseButtons(Qt.NoButton)
+            scene.addItem(item)
+
+    @property
+    def tour(self):
+        return self.current.tour if self.current else None
+
+    def _view(self):
+        return int(self.rect.width()), int(self.rect.height())
+
+    def still(self):
+        return self.saving or self.cfg.get("space_motion") == "still"
+
+    def set_active(self, active, on_battery=False):
+        saving = on_battery and self.cfg.get("space_battery", "still") == "still"
+        if saving != self.saving:
+            self.saving = self.feed.saving = saving
+            self.feed.settings_changed()
+            # A picture prepared as a still has nothing to wander over.
+            self._skip = self._skip or (not self.still() and self.tour is not None and self.tour.still)
+        if active == self.active:
+            return
+        self.active = active
+        if active:
+            self.feed.start(self._view())
+        else:
+            self.feed.stop()
+            self._clear()
+
+    def _clear(self):
+        self.current = self.leaving = self._fade = self._caption_key = None
+        self._skip = False
+        self._forget_uploads()
+        for item in self.items + [self.caption]:
+            item.setVisible(False)
+            item.setPixmap(QPixmap())
+
+    def set_rect(self, rect):
+        self.rect = rect
+        self._clear()
+        if self.active:
+            self.feed.start(self._view())
+
+    def set_caption_area(self, area):
+        self.caption_area = area
+        self._caption_key = None
+
+    def next_now(self):
+        self._skip = True
+
+    def refresh_config(self):
+        settings = space_settings(self.cfg)
+        if settings == self._settings:
+            return
+        self._settings = settings
+        self.feed.settings_changed()
+        if self.tour is not None:
+            # A telescope was just switched off, or stills switched to moving.
+            self._skip = (self._skip or self.tour.entry not in self.feed.pool()
+                          or (self.tour.still and not self.still()))
+
+    def _forget_uploads(self):
+        """Gives back the memory of images no longer moving, on the thread that uses it."""
+        self._gpu_pool.submit(self._gpu.forget)
+
+    def shutdown(self):
+        self.feed.stop()
+        # Wait: OpenCL calls cut off halfway at exit can crash in the driver.
+        self._gpu_pool.shutdown(wait=True, cancel_futures=True)
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def _change_image(self):
+        tour = self.feed.take_tour()
+        if tour is None:
+            return
+        self._skip = False
+        self.leaving = self.current
+        if self.leaving is not None:
+            self.leaving.leave(self.FADE_SECONDS)
+            self.leaving.item.setZValue(-10)
+        item = next(i for i in self.items if self.leaving is None or i is not self.leaving.item)
+        item.setPixmap(QPixmap())
+        item.setOpacity(0.0)
+        item.setZValue(-9)
+        self.current = SpacePicture(tour, item, self._pool, self._gpu_pool, self._gpu)
+        self._fade = 0.0
+
+    def step(self, dt):
+        self._update_caption()
+        if self._fade is None and (self.current is None or self._skip or
+                                   self.current.time >= self.cfg.get("space_image_seconds", 120)):
+            self._change_image()
+        if self.current is None:
+            return
+        showing = [p for p in (self.leaving, self.current) if p is not None]
+        for picture in showing:
+            picture.collect()
+            # The camera starts once its first frame is up.
+            if picture.drawn is not None:
+                picture.time += dt
+        if self._fade is not None and self.current.drawn is not None:
+            self._fade += dt
+
+        # Frames land on whole timer ticks, so allow half a tick: otherwise a
+        # tick a hair too early skips a frame, and the movement stutters.
+        self._since_drawn += dt
+        if self._since_drawn < 1.0 / max(1, self.cfg.get("space_fps", 30) or 30) - 0.008:
+            return
+        self._since_drawn = 0.0
+        if self._fade is not None:
+            self._step_fade()
+        for picture in showing:
+            if picture.drawn is None or not (self.still() or picture.tour.still):
+                picture.request(self.cfg.get("space_gpu", True))
+
+    def _step_fade(self):
+        t = min(1.0, self._fade / (self.STILL_FADE_SECONDS if self.still() else self.FADE_SECONDS))
+        self.current.item.setOpacity(t * t * (3 - 2 * t))
+        if t >= 1.0:
+            self._fade = None
+            if self.leaving is not None:
+                self.leaving.item.setVisible(False)
+                self.leaving.item.setPixmap(QPixmap())
+                self.leaving = None
+                self._forget_uploads()
+
+    def _update_caption(self):
+        if self.tour is None:
+            title, detail = "", self.feed.message
+        else:
+            entry = self.tour.entry
+            title = entry["title"] if self.cfg.get("space_show_title", True) else ""
+            when = datetime.strptime(entry["date"], "%Y-%m-%d")
+            detail = f"Credit: {entry['credit']} (CC BY 4.0)"
+            if title:
+                detail = f"Released {when.day} {when:%B %Y}\n{detail}"
+        corner = self.cfg.get("space_caption_position", "bottom_right")
+        key = (title, detail, corner)
+        if key == self._caption_key:
+            return
+        self._caption_key = key
+        if not (title or detail):
+            self.caption.setVisible(False)
+            return
+        screen = QApplication.primaryScreen()
+        scale = max(1.0, screen.logicalDotsPerInch() / 96.0) if screen else 1.0
+        area = self.caption_area
+        pixmap = render_space_caption(title, detail, min(520 * scale, area.width() * 0.6), scale)
+        self.caption.setPixmap(pixmap)
+        left, top = area.left() + self.MARGIN, area.top() + self.MARGIN
+        if corner.endswith("right"):
+            left = area.right() - pixmap.width() - self.MARGIN
+        if corner.startswith("bottom"):
+            top = area.bottom() - pixmap.height() - self.MARGIN
+        self.caption.setPos(round(left), round(top))
+        self.caption.setVisible(True)
+
+
+# --------------------------------------------------------------------------
 # Scene / view
 # --------------------------------------------------------------------------
 SPACING_MARGIN = 24  # px gap kept between floating items when placing/spacing them
@@ -2527,6 +3776,7 @@ class WallpaperScene(QGraphicsScene):
         self.items_list = []
         self.paused = False
         self.background = BackgroundLayer(self, rect, cfg)
+        self.space = SpaceLayer(self, rect, cfg)
         self.static_pool = []  # for swapping in when a video fails
         self._candidate_media = []  # cached so half-life refreshes don't rescan the folder every time
         self._active_paths = set()  # files currently in use by an on-screen item: enforces "no duplicates"
@@ -2555,13 +3805,23 @@ class WallpaperScene(QGraphicsScene):
         """The parts of the screen the taskbar leaves free."""
         self.motion_area = motion_area
         self.visualizer_area = visualizer_area
+        self.space.set_caption_area(visualizer_area)
         self.update_audio_visualizer()
 
     def set_rect(self, rect: QRectF):
         """The virtual desktop changed size (a monitor or resolution change)."""
         self.setSceneRect(rect)
         self.background.set_rect(rect)
+        self.space.set_rect(rect)
         self.update_audio_visualizer()
+
+    def space_allowed(self):
+        """Has its own battery setting, instead of switching off with the rest."""
+        return (bool(self.cfg.get("enable_background")) and self.cfg.get("background_mode") == "space"
+                and not (self.governor.battery_active and self.cfg.get("space_battery") == "off"))
+
+    def next_background(self):
+        (self.space if self.space_allowed() else self.background).next_now()
 
     def set_paused(self, paused):
         self.paused = paused
@@ -2783,7 +4043,7 @@ class WallpaperScene(QGraphicsScene):
 
         enable_images = self.cfg.get("enable_images", True)
         enable_videos = self.governor.videos_allowed()
-        enable_background = self.governor.background_allowed()
+        enable_background = self.governor.background_allowed() and not self.space_allowed()
 
         # Background backdrop can only use still images: not video files, and
         # a GIF would only show its first frame.
@@ -2860,7 +4120,14 @@ class WallpaperScene(QGraphicsScene):
         self._collect_scan()
         self._collect_decoded()
 
-        if self.governor.background_allowed():
+        space = self.space_allowed()
+        try:
+            self.space.set_active(space, self.governor.battery_active)
+            if space:
+                self.space.step(dt)
+        except Exception as e:
+            print(f"[space] step error: {e}")
+        if self.governor.background_allowed() and not space:
             try:
                 self.background.step(dt)
             except Exception as e:
@@ -2899,6 +4166,7 @@ class WallpaperScene(QGraphicsScene):
     def shutdown(self):
         self._scan_cancel.set()
         self._clear_items()
+        self.space.shutdown()
         self.audio_visualizer.stop()
         _media_pool.shutdown(wait=False, cancel_futures=True)
 
@@ -3021,7 +4289,13 @@ FRAME_CHOICES = [("none", "No frame"), ("border", "Thin border"), ("mat", "Galle
                  ("gold", "Gold frame"), ("tape", "Scrapbook tape")]
 CAPTION_CHOICES = [("none", "No caption"), ("date", "Date"), ("filename", "File name"),
                    ("folder", "Folder name")]
-BG_MODE_CHOICES = [("scroll", "Endless scroll"), ("slideshow", "Still images on a timer")]
+BG_MODE_CHOICES = [("scroll", "Endless scroll"), ("slideshow", "Still images on a timer"),
+                   ("space", "Space telescopes (see the Space page)")]
+SPACE_MOTION_CHOICES = [("wander", "Zoom and float"), ("still", "Still images (least power)")]
+SPACE_BATTERY_CHOICES = [("still", "Still images, no downloads"), ("same", "No change"),
+                         ("off", "Turn the background off")]
+CORNER_CHOICES = [("bottom_right", "Bottom right"), ("bottom_left", "Bottom left"),
+                  ("top_right", "Top right"), ("top_left", "Top left")]
 TRANSITION_CHOICES = [("fade", "Crossfade"), ("slide_left", "Slide left"), ("slide_right", "Slide right"),
                       ("slide_up", "Slide up"), ("slide_down", "Slide down"), ("zoom", "Zoom in"),
                       ("cut", "Instant cut"), ("random", "Random")]
@@ -3124,7 +4398,8 @@ def _sample_photo(width, height):
 
 
 class SettingsWindow(QWidget):
-    PAGES = ("Looks", "Media", "Floating", "Frames", "Background", "Visualizer", "Performance", "General")
+    PAGES = ("Looks", "Media", "Floating", "Frames", "Background", "Space", "Visualizer", "Performance",
+             "General")
 
     def __init__(self, cfg, apply_cb, status_cb, actions):
         super().__init__()
@@ -3174,7 +4449,7 @@ class SettingsWindow(QWidget):
         root.addWidget(self.stack, 1)
 
         builders = {"Looks": self._build_looks, "Media": self._build_media, "Floating": self._build_floating,
-                    "Frames": self._build_frames, "Background": self._build_background,
+                    "Frames": self._build_frames, "Background": self._build_background, "Space": self._build_space,
                     "Visualizer": self._build_visualizer, "Performance": self._build_performance,
                     "General": self._build_general}
         for name in self.PAGES:
@@ -3526,11 +4801,12 @@ class SettingsWindow(QWidget):
         scroll = lambda: self.cfg.get("background_mode") == "scroll"
         slideshow = lambda: self.cfg.get("background_mode") == "slideshow"
         self._combo(page, "Style", "background_mode", BG_MODE_CHOICES)
-        self._combo(page, "Fit", "background_fit", FIT_CHOICES)
-        self._slider(page, "Blur", "background_blur", 0, 100,
+        own_images = lambda: self.cfg.get("background_mode") != "space"
+        self._combo(page, "Fit", "background_fit", FIT_CHOICES, show_if=own_images)
+        self._slider(page, "Blur", "background_blur", 0, 100, show_if=own_images,
                      hint="0 = sharp. With 'Show the whole photo', this only blurs the backdrop behind it. "
                           "Strong blur takes longer to prepare each image, but it's done in the background.")
-        self._combo(page, "Order", "background_order", ORDER_CHOICES)
+        self._combo(page, "Order", "background_order", ORDER_CHOICES, show_if=own_images)
         self._section(page, "Scroll", show_if=scroll)
         self._slider(page, "Scroll speed", "background_scroll_speed", 0, 200, suffix=" px/s", as_float=True,
                      show_if=scroll)
@@ -3543,6 +4819,96 @@ class SettingsWindow(QWidget):
                     hint="Redraws the whole screen all the time, so it costs far more CPU than a still "
                          "slideshow. Background frame rate on the Performance page limits it.")
         page.addStretch(1)
+
+    def _build_space(self):
+        page = self._page("Space telescopes", "Pulls in the newest images as the observatories release them, then "
+                                              "slowly zooms in and out on the detail. While this is on, the app "
+                                              "connects to esawebb.org, esahubble.org and, if you pick it, "
+                                              "noirlab.edu.")
+        use = QCheckBox("Use space telescope images as my background")
+        use.toggled.connect(self._set_space_mode)
+        self._syncers.append(lambda: use.setChecked(self._space_on()))
+        page.addWidget(use)
+        self.space_status_label = QLabel()
+        self.space_status_label.setObjectName("hint")
+        self.space_status_label.setTextFormat(Qt.PlainText)  # titles come from the internet
+        self.space_status_label.setWordWrap(True)
+        page.addWidget(self.space_status_label)
+        buttons = QHBoxLayout()
+        for text, action in (("Next image", "space_next"), ("Check for new images", "space_check"),
+                             ("Read about this image", "space_page")):
+            button = QPushButton(text)
+            button.clicked.connect(lambda _checked=False, a=action: (self.actions[a](), self.refresh_status()))
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        page.addLayout(buttons)
+
+        self._section(page, "Telescopes")
+        self._check(page, "James Webb", "space_webb")
+        self._check(page, "Hubble", "space_hubble")
+        self._check(page, "Euclid, Chandra, Spitzer and other space telescopes", "space_other")
+        self._check(page, "Telescopes on the ground (NOIRLab)", "space_ground")
+        self._hint(page, "An image made by several space telescopes needs all of them switched on.")
+
+        self._section(page, "Which images")
+        recent_only = lambda: not self.cfg.get("space_show_older")
+        self._check(page, "Show older images too", "space_show_older",
+                    hint="On: new images first, then the whole archive. "
+                         "Off: only recent ones, and older saved images are deleted.")
+        self._slider(page, "Recent means the last", "space_recent_days", 7, 365, suffix=" days", show_if=recent_only,
+                     hint="If nothing is that new, the latest five are shown.")
+        self._slider(page, "Check for new ones every", "space_check_hours", 1, 72, suffix=" h")
+
+        self._section(page, "Camera")
+        wander = lambda: self.cfg.get("space_motion") == "wander"
+        self._combo(page, "Motion", "space_motion", SPACE_MOTION_CHOICES)
+        self._slider(page, "Change image every", "space_image_seconds", 20, 3600, suffix=" s")
+        self._slider(page, "Camera speed", "space_speed", 25, 300, suffix="%", show_if=wander)
+        self._slider(page, "Slow spin", "space_spin", 0, 120, suffix="\u00b0/min", show_if=wander,
+                     hint="0 = none. Smaller images spin less, so their corners never show.")
+        self._slider(page, "Float between zooms", "space_float_seconds", 3, 60, suffix=" s", as_float=True,
+                     show_if=wander)
+        self._slider(page, "Closest zoom", "space_closest_zoom", 25, 100, suffix="%", show_if=wander,
+                     hint="100% is one image pixel on each physical pixel of your screen, so it's never "
+                          "stretched. Just under that keeps stars steadier while it floats.")
+
+        self._section(page, "Caption")
+        self._check(page, "Show the image's name and date", "space_show_title",
+                    hint="The credit always shows, because the images' licence requires it.")
+        self._combo(page, "Position", "space_caption_position", CORNER_CHOICES)
+
+        self._section(page, "Power and downloads")
+        self._combo(page, "On battery", "space_battery", SPACE_BATTERY_CHOICES,
+                    hint="Works with Battery saver on the Performance page.")
+        self._check(page, "Only show saved images (never connect)", "space_saved_only")
+        online = lambda: not self.cfg.get("space_saved_only")
+        self._slider(page, "Older images per day", "space_daily_older", 0, 100, show_if=online,
+                     hint="How many to download from the archive each day. Beyond that, saved ones are shown "
+                          "again. New releases don't count.")
+        self._slider(page, "Download per day", "space_daily_download_mb", 50, 5000, suffix=" MB",
+                     hint="After that it shows saved images until tomorrow.")
+        self._slider(page, "Space for saved images", "space_cache_mb", 100, 10000, suffix=" MB")
+        self._slider(page, "Largest image", "space_max_megapixels", 20, 400, suffix=" MP",
+                     hint="Larger ones are opened at half size, to save memory. Higher allows deeper zooms "
+                          "into the giants, but each 100 MP needs about 300 MB for a moment.")
+        self._hint(page, "The frame rate limit is on the Performance page.")
+        page.addStretch(1)
+
+    def _space_on(self):
+        return bool(self.cfg.get("enable_background")) and self.cfg.get("background_mode") == "space"
+
+    def _set_space_mode(self, on):
+        if self._syncing or on == self._space_on():
+            return
+        if on:
+            self._before_space = (self.cfg.get("enable_background"), self.cfg.get("background_mode"))
+        enabled, mode = (True, "space") if on else getattr(self, "_before_space", (False, "space"))
+        if not on and mode == "space":
+            enabled, mode = False, DEFAULT_CONFIG["background_mode"]
+        self.cfg["enable_background"], self.cfg["background_mode"] = enabled, mode
+        write_config_file(self.cfg)
+        self.apply_cb()
+        self.refresh_from_cfg()
 
     def _build_visualizer(self):
         page = self._page("Audio visualizer", "Reacts to whatever your PC is playing. It stays clear of the taskbar.")
@@ -3600,10 +4966,15 @@ class SettingsWindow(QWidget):
         self._slider(page, "Most GIFs at once", "max_gifs", 0, 30, hint="0 = no limit.")
         self._slider(page, "Background frame rate", "background_fps", 5, 60, suffix=" fps",
                      hint="Applies to scrolling, transitions and slow zoom. A still slideshow doesn't redraw.")
+        self._slider(page, "Space telescope frame rate", "space_fps", 5, 60, suffix=" fps",
+                     hint="Still images don't redraw at all.")
+        self._check(page, "Draw space images on the graphics chip", "space_gpu",
+                    hint="Uses far less CPU. Turn it off if the images look wrong.")
         self._slider(page, "Visualizer frame rate", "audio_visualizer_fps", 5, 60, suffix=" fps")
         self._section(page, "On battery")
         self._check(page, "Battery saver", "battery_saver_enabled",
-                    hint="On battery, turns off the background, videos and visualizer and applies these limits.")
+                    hint="On battery, turns off the background, videos and visualizer and applies these limits. "
+                         "Space telescopes have their own battery setting.")
         self._slider(page, "Frame rate on battery", "battery_saver_fps", 5, 30, suffix=" fps")
         self._slider(page, "Items on battery", "battery_saver_item_count", 1, 20)
         page.addStretch(1)
@@ -3714,6 +5085,7 @@ class SettingsWindow(QWidget):
         self.status_label.setText(f"{self.status_cb()}")
         paused = self.actions["is_paused"]()
         self.pause_button.setText("Resume" if paused else "Pause")
+        self.space_status_label.setText(self.actions["space_status"]() if self._space_on() else "")
         summary = self.actions["media_summary"]()
         if summary is None:
             self.media_summary_label.setText("Looking through your folders...")
@@ -3903,7 +5275,7 @@ def main():
             cfg.get("motion_style"), cfg.get("frame_style"), cfg.get("frame_color"),
             cfg.get("frame_thickness"), cfg.get("photo_caption"), cfg.get("photo_tilt"),
             cfg.get("photo_shadow"), cfg.get("item_display_seconds"), cfg.get("item_fade_seconds"),
-            scene.governor.background_allowed(), scene.governor.videos_allowed(),
+            scene.governor.background_allowed(), scene.governor.videos_allowed(), scene.space_allowed(),
         )
 
     applied_signature = None
@@ -3915,6 +5287,7 @@ def main():
         set_frame_interval()
         scene.update_audio_visualizer()
         scene.background.refresh_config()
+        scene.space.refresh_config()
         signature = rebuild_signature()
         if force_rebuild or signature != applied_signature:
             applied_signature = signature
@@ -3956,13 +5329,27 @@ def main():
     def rescan():
         apply_settings(force_rebuild=True)
 
+    def space_status():
+        tour = scene.space.tour
+        lines = []
+        if tour is not None:
+            lines.append(f"Showing: {tour.entry['title']} ({tour.entry['width']:,} x {tour.entry['height']:,})")
+        lines.append(scene.space.feed.status())
+        return "\n".join(line for line in lines if line)
+
+    def space_page():
+        tour = scene.space.tour
+        if tour is not None and _space_url_ok(tour.entry["page"]):
+            webbrowser.open(tour.entry["page"])
+
     def open_settings(page=None):
         nonlocal settings_window
         if settings_window is None:
             settings_window = SettingsWindow(cfg, apply_settings, lambda: desktop.status, {
                 "reload": reload_from_config, "retry_attach": retry_attach, "rescan": rescan,
                 "media_summary": scene.media_summary, "toggle_pause": toggle_pause,
-                "is_paused": lambda: user_paused,
+                "is_paused": lambda: user_paused, "space_status": space_status, "space_page": space_page,
+                "space_next": scene.space.next_now, "space_check": scene.space.feed.check_now,
             })
         else:
             settings_window.refresh_from_cfg()
@@ -3989,7 +5376,7 @@ def main():
               "check that your taskbar's notification area is enabled.")
 
     tray = TrayController(app, open_settings, toggle_pause, lambda: user_paused,
-                          lambda: scene.background.next_now())
+                          lambda: scene.next_background())
     tray.setToolTip(f"{APP_NAME}: {desktop.status}")
 
     # Periodically re-check battery/CPU state and apply any resulting caps.
@@ -4062,7 +5449,7 @@ def main():
 
     app.aboutToQuit.connect(on_quit)
 
-    if needs_folder:
+    if needs_folder and not scene.space_allowed():
         open_settings("Media")
 
     sys.exit(app.exec_())
