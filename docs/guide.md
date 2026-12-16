@@ -149,7 +149,9 @@ With several monitors, it treats them as one large screen.
 - **Nothing shows:** run `py -3.13 main.py --debug`, which shows the wallpaper as a normal window. If
   that works, the problem is attaching behind the icons.
 - **No visualizer:** it needs the `soundcard` package and sound playing on your default output.
-- **It closed by itself:** look in `output_log.txt`, next to the app. Remove folder names from it
-  before you share it.
+- **A file never shows up:** it skips files that aren't really the type their name says, GIFs over 16
+  megapixels and videos larger than 8K. `output_log.txt`, next to the app, says which.
+- **It closed by itself:** look in `output_log.txt`, or `output_log.old.txt` if you've started it
+  again since. Remove folder names from it before you share it.
 - **It won't start twice:** only one copy runs at a time. Look for its icon in the tray, possibly
   under the arrow.

@@ -106,13 +106,59 @@ else:
 # --windowed PyInstaller build), sys.stdout/sys.stderr are None — and
 # since this app prints diagnostics throughout, every print() call would
 # otherwise crash immediately. Redirect both to a log file in that case.
+class _Log:
+    """A log file that can't fail or fill the disk. An error that repeats every
+    frame would otherwise grow it by over 100 MB a day. The log of the run before
+    is kept as output_log.old.txt, since that's the one that shows a crash."""
+
+    LIMIT = 5_000_000
+    encoding = "utf-8"
+
+    def __init__(self, path):
+        try:
+            os.replace(path, path.with_name("output_log.old.txt"))
+        except OSError:
+            pass  # the first run, or another copy is using it: add to the end then
+        # File names can hold characters that can't be encoded. Those print as codes.
+        self._file = open(path, "a", encoding="utf-8", errors="backslashreplace", buffering=1)
+        self._size = 0
+        self._lock = threading.Lock()
+
+    def write(self, text):
+        with self._lock:
+            try:
+                self._size += len(text)
+                if self._size > self.LIMIT:
+                    self._file.truncate(0)
+                    self._size = len(text)
+                    self._file.write("[log] Started over: it had grown too large.\n")
+                return self._file.write(text)
+            except (OSError, ValueError):
+                return len(text)  # a full disk mustn't stop the wallpaper
+
+    def flush(self):
+        try:
+            self._file.flush()
+        except (OSError, ValueError):
+            pass
+
+    def fileno(self):  # for faulthandler
+        return self._file.fileno()
+
+    def isatty(self):
+        return False
+
+
 if sys.stdout is None or sys.stderr is None:
     try:
-        _log_file = open(_base_dir / "output_log.txt", "w", encoding="utf-8", buffering=1)
+        _log_file = _Log(_base_dir / "output_log.txt")
         sys.stdout = sys.stdout or _log_file
         sys.stderr = sys.stderr or _log_file
     except Exception:
         pass
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):  # a real console, which may not know every character
+        _stream.reconfigure(errors="backslashreplace")
 
 # Enable Python's low-level crash handler as early as possible. If the
 # process hits a hard native crash (e.g. inside a bundled DLL) instead of
@@ -136,7 +182,7 @@ def _log_unhandled_exception(exc_type, exc, tb):
 sys.excepthook = _log_unhandled_exception
 
 APP_NAME = "Zero-G Wallpaper"
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.4.1"
 SOURCE_URL = "https://github.com/Jongle23/zero-g-wallpaper"  # shown under About
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
@@ -252,6 +298,24 @@ CONFIG_CHOICES = {
     "audio_visualizer_color_mode": ("solid", "gradient", "rainbow"),
 }
 CONFIG_RANGES = {
+    "item_count": (1, 200),
+    "scale_multiplier": (0.05, 5),
+    "speed_multiplier": (0, 20),
+    "corner_radius": (0, 1000),
+    "transparency_variation": (0, 100),
+    "item_half_life_minutes": (0, 100000),
+    "fps": (5, 240),
+    "cpu_limit_percent": (0, 10000),
+    "battery_saver_fps": (5, 240),
+    "battery_saver_item_count": (1, 200),
+    "max_videos": (0, 200),
+    "max_gifs": (0, 200),
+    "video_fps": (1, 240),
+    "background_fps": (1, 240),
+    "background_blur": (0, 500),
+    "background_scroll_speed": (0, 5000),
+    "audio_visualizer_fps": (1, 240),
+    "audio_visualizer_size": (10, 500),
     "item_display_seconds": (0, 3600),
     "item_fade_seconds": (0, 30),
     "frame_thickness": (25, 300),
@@ -502,9 +566,10 @@ def _parse_value(raw, default):
             return default
     if isinstance(default, float):
         try:
-            return float(raw)
+            value = float(raw)
         except ValueError:
             return default
+        return value if math.isfinite(value) else default
     return raw
 
 
@@ -528,6 +593,16 @@ def write_config_file(cfg):
         print("Could not save config:", e)
 
 
+def _read_config_text():
+    data = CONFIG_PATH.read_bytes()
+    try:
+        return data.decode("utf-8-sig")  # -sig: some editors put a marker in front
+    except UnicodeDecodeError:
+        # Saved by an editor in Windows' own encoding. Giving up here would put every
+        # setting back to its default, and the next change would save that.
+        return data.decode("mbcs", errors="replace")
+
+
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
 
@@ -536,14 +611,14 @@ def load_config():
     if not CONFIG_PATH.exists() and CONFIG_JSON_PATH.exists():
         try:
             data = json.loads(CONFIG_JSON_PATH.read_text())
-            cfg.update({k: v for k, v in data.items() if k in DEFAULT_CONFIG})
+            cfg.update({k: _parse_value(str(v), DEFAULT_CONFIG[k]) for k, v in data.items() if k in DEFAULT_CONFIG})
         except Exception:
             pass
         write_config_file(cfg)
 
     if CONFIG_PATH.exists():
         try:
-            for line in CONFIG_PATH.read_text(encoding="utf-8").splitlines():
+            for line in _read_config_text().splitlines():
                 line = line.strip()
                 if not line or line.startswith("#") or line.startswith(";"):
                     continue
@@ -592,12 +667,6 @@ NOT_IN_PRESETS = {
     "space_battery", "space_saved_only", "space_daily_older", "space_daily_download_mb", "space_cache_mb",
 }
 PRESET_KEYS = [key for key in DEFAULT_CONFIG if key not in NOT_IN_PRESETS]
-# For keys without a CONFIG_RANGES entry. Wider than the sliders, since config.txt may go beyond those.
-PRESET_RANGES = {
-    "item_count": (1, 500), "scale_multiplier": (0.05, 10), "speed_multiplier": (0, 20), "corner_radius": (0, 1000),
-    "transparency_variation": (0, 100), "item_half_life_minutes": (0, 100000), "background_blur": (0, 500),
-    "background_scroll_speed": (0, 5000), "audio_visualizer_size": (10, 1000),
-}
 
 
 def clean_preset_name(name):
@@ -622,7 +691,7 @@ def clean_preset_values(values):
         if not good:
             value = default
         elif number:
-            low, high = PRESET_RANGES.get(key) or CONFIG_RANGES[key]
+            low, high = CONFIG_RANGES[key]
             value = type(default)(min(high, max(low, value)))
         clean[key] = value
     return {key: value for key, value in sanitize_config({**DEFAULT_CONFIG, **clean}).items() if key in clean}
@@ -1243,10 +1312,65 @@ _media_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_p
 MAX_SOURCE_PIXELS = 200_000_000  # don't decode absurd/corrupt images into RAM
 
 
-def _open_reader(path):
-    reader = QImageReader(str(path))
+MAX_GIF_PIXELS = 16_000_000  # QMovie decodes every frame at full size, on the GUI thread
+
+
+def image_kind(path):
+    """What an image file really is, from its first bytes: "jpeg", "png", "bmp",
+    "gif", "webp" or "". Left to itself, Qt goes by the content too, but for every
+    format it knows. An SVG named photo.jpg can make it open other files and
+    network addresses."""
+    with open(path, "rb") as file:
+        head = file.read(12)
+    for kind, start in (("jpeg", b"\xff\xd8\xff"), ("png", b"\x89PNG\r\n\x1a\n"), ("gif", b"GIF87a"),
+                        ("gif", b"GIF89a"), ("bmp", b"BM")):
+        if head.startswith(start):
+            return kind
+    return "webp" if head[:4] == b"RIFF" and head[8:12] == b"WEBP" else ""
+
+
+def _open_reader(path, kind):
+    """A reader for that one format, and no other."""
+    reader = QImageReader(str(path), kind.encode())
+    reader.setAutoDetectImageFormat(False)
     reader.setAutoTransform(True)  # respect EXIF rotation
     return reader
+
+
+def _webp_size(head):
+    """Width and height from a WebP file's first 30 bytes."""
+    if len(head) < 30:
+        return 0, 0
+    if head[12:16] == b"VP8X":
+        return 1 + int.from_bytes(head[24:27], "little"), 1 + int.from_bytes(head[27:30], "little")
+    if head[12:16] == b"VP8L":
+        bits = int.from_bytes(head[21:25], "little")
+        return 1 + (bits & 0x3FFF), 1 + (bits >> 14 & 0x3FFF)
+    return int.from_bytes(head[26:28], "little") & 0x3FFF, int.from_bytes(head[28:30], "little") & 0x3FFF
+
+
+def _read_webp(path):
+    """Through OpenCV. The WebP code in PyQt5's Qt (5.15.2) dates from before the
+    fix for CVE-2023-4863, where a crafted picture can run code."""
+    with open(path, "rb") as file:
+        width, height = _webp_size(file.read(30))
+    if not 0 < width * height <= MAX_SOURCE_PIXELS:
+        return QImage()
+    # Not cv2.imread: it can't open paths with non-English characters.
+    pixels = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_UNCHANGED)
+    if pixels is None or pixels.dtype != np.uint8 or pixels.ndim != 3 or pixels.shape[2] not in (3, 4):
+        return QImage()
+    height, width, channels = pixels.shape
+    layout = QImage.Format_ARGB32 if channels == 4 else QImage.Format_BGR888
+    return QImage(pixels.data, width, height, pixels.strides[0], layout).copy()  # detach from the array
+
+
+def read_image(path, width, height):
+    """Worker thread. A null image if it can't be read. See _read_at_most."""
+    kind = image_kind(path)
+    if kind == "webp":
+        return _read_webp(path)
+    return _read_at_most(_open_reader(path, kind), width, height) if kind else QImage()
 
 
 def _read_at_most(reader, width, height):
@@ -1255,12 +1379,11 @@ def _read_at_most(reader, width, height):
     a 12 MP photo for a 340 px item costs a fraction of a full decode. Twice
     the target leaves the final smooth scale something good to work from."""
     size = reader.size()
-    if size.isValid():
-        if size.width() * size.height() > MAX_SOURCE_PIXELS:
-            return QImage()
-        shrink = min(size.width() / (width * 2), size.height() / (height * 2))
-        if shrink > 1:
-            reader.setScaledSize(size / shrink)
+    if not size.isValid() or not 0 < size.width() * size.height() <= MAX_SOURCE_PIXELS:
+        return QImage()
+    shrink = min(size.width() / (width * 2), size.height() / (height * 2))
+    if shrink > 1:
+        reader.setScaledSize(size / shrink)
     return reader.read()
 
 
@@ -1495,7 +1618,7 @@ def finish_photo(image, caption, radius, frame, angle=0.0):
 
 def decode_floating_image(path, max_dim, radius, frame=None):
     """Worker thread. Returns a finished QImage, or a null one on failure."""
-    image = _read_at_most(_open_reader(path), max_dim, max_dim)
+    image = read_image(path, max_dim, max_dim)
     if image.isNull():
         return image
     image = image.scaled(max_dim, max_dim, Qt.KeepAspectRatio, Qt.SmoothTransformation)
@@ -1525,7 +1648,7 @@ def decode_background_image(path, width, height, blur, fit="fill", exact=False):
     """Worker thread. Scale to final on-screen size FIRST, then blur: that's
     faster, and keeps the blur radius meaningful at displayed size. exact crops
     to the screen, for panels that stay still."""
-    image = _read_at_most(_open_reader(path), width, height)
+    image = read_image(path, width, height)
     if image.isNull():
         return image
     filled = image.scaled(width, height, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
@@ -1672,6 +1795,8 @@ class ResourceGovernor:
 # --------------------------------------------------------------------------
 class AudioVisualizer:
     MIN_CEILING = 0.05  # so silence stays flat instead of amplifying noise
+    DEVICE_CHECK_SECONDS = 5
+    RETRY_SECONDS = 10
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -1680,7 +1805,7 @@ class AudioVisualizer:
         self._stop_flag = None
         self._error_printed = False
         self._window = None
-        self.available = True
+        self._retry_at = 0.0
         # Adaptive ceiling used to normalize bar heights: jumps up
         # instantly to capture a new peak, then decays slowly. Without
         # this, normalizing each frame by *that frame's own* peak means
@@ -1694,7 +1819,7 @@ class AudioVisualizer:
         self._levels = None
 
     def start(self):
-        if not self.available or (self._thread is not None and self._thread.is_alive()):
+        if (self._thread is not None and self._thread.is_alive()) or time.monotonic() < self._retry_at:
             return
         # One stop flag per thread: a thread that's still winding down can't
         # be revived by a later start() clearing a shared flag.
@@ -1727,18 +1852,28 @@ class AudioVisualizer:
             import soundcard as sc
             speaker = sc.default_speaker()
             mic = sc.get_microphone(speaker.name, include_loopback=True)
+            next_check = time.monotonic() + self.DEVICE_CHECK_SECONDS
             with mic.recorder(samplerate=44100, channels=1) as recorder:
                 while not stop_flag.is_set():
+                    if time.monotonic() > next_check:
+                        if sc.default_speaker().id != speaker.id:
+                            return  # sound moved to another device: start() opens that one
+                        next_check = time.monotonic() + self.DEVICE_CHECK_SECONDS
                     data = recorder.record(numframes=1024)
                     mono = data[:, 0] if data.ndim > 1 else data
                     with self._lock:
                         if not stop_flag.is_set():
                             self._buffer = mono
+                    self._error_printed = False
         except Exception as e:
+            # Often just headphones being unplugged, so try again in a while.
             if not self._error_printed:
-                print(f"[audio] Loopback capture failed, disabling visualizer: {e}")
+                print(f"[audio] Can't listen to the sound right now, will keep trying: {e}")
                 self._error_printed = True
-            self.available = False
+            self._retry_at = time.monotonic() + self.RETRY_SECONDS
+            with self._lock:
+                if not stop_flag.is_set():
+                    self._buffer = None  # or the bars would stay frozen
         finally:
             if own_com:
                 pythoncom.CoUninitialize()
@@ -2144,21 +2279,23 @@ class FloatingGifItem(FloatingItem):
 
     def __init__(self, path, layer, scene_rect, corner_radius):
         super().__init__(path, layer, corner_radius)
+        if image_kind(path) != "gif":
+            raise ValueError("it isn't really a GIF")
+        info = _open_reader(path, "gif")
+        size = info.size()
+        if not size.isValid() or not 0 < size.width() * size.height() <= MAX_GIF_PIXELS:
+            raise ValueError("its size is damaged, or too large for an animation")
         max_dim = layer["max_dim"]
         self._frames = None
         self._photo_frame = None
         self._caption = photo_caption_text(path, layer.get("frame", {}).get("caption", "none"))
-        self.movie = QMovie(str(path))
-
-        info = QImageReader(str(path))
-        size = info.size()
-        if size.isValid() and size.width() > 0 and size.height() > 0:
-            target = size.scaled(max_dim, max_dim, Qt.KeepAspectRatio)
-            self.movie.setScaledSize(target)
-            frame_bytes = target.width() * target.height() * 4
-            if 0 < info.imageCount() * frame_bytes <= self.FRAME_CACHE_LIMIT_BYTES:
-                self.movie.setCacheMode(QMovie.CacheAll)
-                self._frames = {}
+        self.movie = QMovie(str(path), b"gif")
+        target = size.scaled(max_dim, max_dim, Qt.KeepAspectRatio).expandedTo(QSize(1, 1))
+        self.movie.setScaledSize(target)
+        frame_bytes = target.width() * target.height() * 4
+        if 0 < info.imageCount() * frame_bytes <= self.FRAME_CACHE_LIMIT_BYTES:
+            self.movie.setCacheMode(QMovie.CacheAll)
+            self._frames = {}
 
         self.movie.frameChanged.connect(self._on_frame)
         self.movie.start()
@@ -2195,6 +2332,21 @@ class FloatingGifItem(FloatingItem):
         self.movie.stop()
         self.movie.frameChanged.disconnect(self._on_frame)
         self._frames = None
+
+
+def is_video_file(path):
+    """Whether it starts like a real video. FFmpeg also opens playlists, whatever
+    the file is called, and those can point to other files or the internet."""
+    with open(path, "rb") as file:
+        head = file.read(12)
+    return (head[4:8] in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot")  # mp4, mov
+            or head[:4] == b"RIFF" and head[8:] == b"AVI "
+            or head.startswith((b"\x1a\x45\xdf\xa3",  # mkv, webm
+                                b"\x30\x26\xb2\x75",  # wmv
+                                b"\x00\x00\x01", b"\x47", b"\x00\x00\x00\x01", b"FLV")))  # mpeg, flv
+
+
+MAX_VIDEO_PIXELS = 7680 * 4320  # 8K. Decoding keeps many whole frames in memory.
 
 
 class VideoDecoder(threading.Thread):
@@ -2240,9 +2392,17 @@ class VideoDecoder(threading.Thread):
     def run(self):
         cap = None
         try:
+            if not is_video_file(self.path):
+                print(f"[video] '{self.path.name}' isn't really a video")
+                self.failed = True
+                return
             cap = self._open_capture()
             if not cap.isOpened():
                 print(f"[video] '{self.path.name}' could not be opened")
+                self.failed = True
+                return
+            if cap.get(cv2.CAP_PROP_FRAME_WIDTH) * cap.get(cv2.CAP_PROP_FRAME_HEIGHT) > MAX_VIDEO_PIXELS:
+                print(f"[video] '{self.path.name}' is larger than 8K, skipping it")
                 self.failed = True
                 return
             self._decode_loop(cap)
@@ -2259,11 +2419,11 @@ class VideoDecoder(threading.Thread):
         # still keeps up with large sources.
         threads_prop = getattr(cv2, "CAP_PROP_N_THREADS", None)
         if threads_prop is not None:
-            cap = cv2.VideoCapture(str(self.path), cv2.CAP_ANY, [threads_prop, self.DECODE_THREADS])
+            cap = cv2.VideoCapture(str(self.path), cv2.CAP_FFMPEG, [threads_prop, self.DECODE_THREADS])
             if cap.isOpened():
                 return cap
             cap.release()
-        return cv2.VideoCapture(str(self.path))
+        return cv2.VideoCapture(str(self.path), cv2.CAP_FFMPEG)
 
     @staticmethod
     def _shrink(frame, target_size):
@@ -2275,7 +2435,7 @@ class VideoDecoder(threading.Thread):
 
     def _decode_loop(self, cap):
         source_fps = cap.get(cv2.CAP_PROP_FPS)
-        source_fps = source_fps if source_fps and source_fps > 1 else 30.0
+        source_fps = source_fps if 1 < source_fps <= 1000 else 30.0  # damaged files can claim anything
         target_size = mask = canvas = hole = None
         next_due = time.monotonic()
         while not self._stop_event.is_set():
@@ -2803,7 +2963,8 @@ def _space_download(url, limit, cancel, write):
 
 
 def _plain_text(value, limit):
-    text = html.unescape(re.sub(r"<[^>]*>", " ", str(value or "")))
+    # Cut first: a long run of "<" would keep the pattern busy for minutes.
+    text = html.unescape(re.sub(r"<[^>]*>", " ", str(value or "")[:limit * 10]))
     return re.sub(r"\s+", " ", text).strip()[:limit]
 
 
@@ -2828,6 +2989,7 @@ def _space_telescopes(facilities, feed):
 def check_space_entry(entry):
     """True if an entry, from a feed or from our saved list, is safe to use."""
     try:
+        datetime.strptime(entry["date"], "%Y-%m-%d")  # a date like 2026-13-45 matches the pattern below
         return (entry["feed"] in SPACE_FEEDS and SPACE_NAME.fullmatch(entry["id"]) is not None
                 and _space_url_ok(entry["url"]) and _space_url_ok(entry["page"])
                 and isinstance(entry["title"], str) and isinstance(entry["credit"], str)
@@ -2835,7 +2997,7 @@ def check_space_entry(entry):
                 and all(isinstance(entry[k], int) and 0 < entry[k] < 10 ** 6 for k in ("width", "height"))
                 and isinstance(entry["size"], int) and entry["size"] >= 0
                 and bool(entry["telescopes"]) and set(entry["telescopes"]) <= set(SPACE_SWITCH_FEEDS))
-    except (KeyError, TypeError):
+    except (KeyError, TypeError, ValueError):
         return False
 
 
@@ -2866,7 +3028,7 @@ def parse_space_feed(data, feed):
                 if check_space_entry(entry):
                     entries.append(entry)
                 break
-        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             continue
     return entries
 
@@ -2877,7 +3039,7 @@ def _roman_file(downloads, max_megapixels):
     for item in downloads or []:
         try:
             width, height, size = int(item["width"]), int(item["height"]), int(item["size"])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             continue
         if width > 0 and height > 0:
             files.append((str(item.get("name")), width, height, size, str(item.get("url"))))
@@ -2919,7 +3081,7 @@ def parse_roman_feed(data, max_megapixels):
             }
             if check_space_entry(entry):
                 entries.append(entry)
-        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             continue
     return entries
 
@@ -2969,10 +3131,12 @@ def trim_space_image(image):
 
 def load_space_image(path, max_megapixels):
     """Worker thread. A BGR array. Checks the header before decoding anything."""
-    reader = QImageReader(str(path))
-    size, kind = reader.size(), bytes(reader.format())
+    if image_kind(path) != "jpeg":
+        raise SpaceImageUseless("not a JPEG image")
+    reader = _open_reader(path, "jpeg")
+    size = reader.size()
     del reader  # it keeps the file open, and then a bad one can't be deleted
-    if kind != b"jpeg" or not size.isValid():
+    if not size.isValid():
         raise SpaceImageUseless("not a JPEG image")
     factor = space_decode_factor(size.width(), size.height(), max_megapixels)
     if not factor:
@@ -4048,6 +4212,8 @@ def _inflated(rect: QRectF, margin: float) -> QRectF:
 
 
 class WallpaperScene(QGraphicsScene):
+    MAX_ITEM_BYTES = 1_000_000_000
+
     def __init__(self, rect: QRectF, cfg):
         super().__init__(rect)
         # Nearly everything here moves every frame, which makes maintaining
@@ -4211,8 +4377,10 @@ class WallpaperScene(QGraphicsScene):
                 else:
                     item = FloatingVideoItem(path, layer, self.sceneRect(), radius, self.cfg)
             except Exception as e:
-                print(f"[media] '{path.name}' failed to load, skipping: {e}")
-                self._active_paths.discard(path)
+                print(f"[media] '{path.name}' failed to load: {e}")
+                failed = concurrent.futures.Future()
+                failed.set_result(QImage())
+                self._pending.append((failed, path, layer))  # replaced by something else on a later frame
                 return
             self._add_to_scene(item, layer)
         else:
@@ -4343,7 +4511,10 @@ class WallpaperScene(QGraphicsScene):
             print("[media] No supported files found in the chosen folders: nothing to float.")
             return
 
-        count = max(1, self.governor.effective_item_count())
+        # Many very large items would fill the memory, and a shared preset can ask for that.
+        largest = max(layer["max_dim"] for layer in LAYERS) * self.cfg.get("scale_multiplier", 1.0)
+        affordable = int(self.MAX_ITEM_BYTES / max(1.0, largest * largest * 4))
+        count = max(1, min(self.governor.effective_item_count(), affordable))
         if len(candidate_media) < count:
             print(f"[media] Only {len(candidate_media)} unique file(s) available "
                   f"for {count} requested items — duplicates will appear on "
@@ -6070,6 +6241,7 @@ def main():
 
     def on_quit():
         timer.stop()
+        tray.hide()  # or its icon would stay behind until the mouse passes over it
         scene.shutdown()
         desktop.restore_desktop()
         win32api.CloseHandle(instance_mutex)
@@ -6079,7 +6251,13 @@ def main():
     if needs_folder and not scene.space_allowed():
         open_settings("Media")
 
-    sys.exit(app.exec_())
+    code = app.exec_()
+    # Everything is saved and shut down by now. Exiting the normal way would wait for the
+    # worker threads, and one stuck on a slow or missing network drive keeps the process alive.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.flush()
+    os._exit(code)
 
 
 if __name__ == "__main__":

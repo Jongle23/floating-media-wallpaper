@@ -6,6 +6,7 @@ presets.json
 presets.tmp
 presets.unreadable.json
 output_log.txt
+output_log.old.txt
 
 # Build output
 build/
