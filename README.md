@@ -79,8 +79,27 @@ Start from a one-click look, or save your own and get a tab for it.
 
 ## Get started
 
-You need Windows 10 or 11 and [Python](https://www.python.org/downloads/) **3.12 or 3.13**. Some
-dependencies don't support 3.14 yet.
+You need 64-bit Windows 10 or 11.
+
+1. Download the zip from the
+   [latest release](https://github.com/Jongle23/floating-media-wallpaper/releases/latest).
+2. Extract the whole folder somewhere you can write to, such as Documents. The app saves its
+   settings beside itself.
+3. Run `FloatingWallpaper.exe`.
+
+The app isn't signed, so Windows may say it protected your PC. If you downloaded it from this page,
+choose **More info**, then **Run anyway**. You can compare the zip with the checksum on the release
+page, or run it from source instead.
+
+Settings open by themselves the first time, so you can pick your folders. For space images you don't
+need any: turn on **Space** at the top left. After that, the app lives in the tray, at the bottom
+right of your screen. Click its icon for Settings.
+
+<details>
+<summary>Run it from source, or build it yourself</summary>
+
+You need [Python](https://www.python.org/downloads/) **3.12 or 3.13**. Some dependencies don't
+support 3.14 yet. With 3.12, write `-3.12` instead.
 
 ```
 git clone https://github.com/Jongle23/floating-media-wallpaper.git
@@ -89,12 +108,9 @@ py -3.13 -m pip install -r requirements.txt
 py -3.13 main.py
 ```
 
-Settings open by themselves the first time, so you can pick your folders. For space images you don't
-need any: turn on **Space** at the top left. After that, the app lives in the tray, at the bottom
-right of your screen. Click its icon for Settings.
+To make `FloatingWallpaper.exe`, run `build.bat`. It appears in `dist`.
 
-To make a single `FloatingWallpaper.exe`, run `build.bat`. The exe appears in `dist`. Keep it in a
-folder it can write to, because it saves your settings beside itself.
+</details>
 
 ## Good to know
 

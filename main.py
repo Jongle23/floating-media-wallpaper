@@ -137,7 +137,7 @@ sys.excepthook = _log_unhandled_exception
 
 APP_NAME = "Floating Media Wallpaper"
 APP_VERSION = "2.3.0"
-SOURCE_URL = ""  # the public source repository, shown under About once there is one
+SOURCE_URL = "https://github.com/Jongle23/floating-media-wallpaper"  # shown under About
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv"}
