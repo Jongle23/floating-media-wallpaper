@@ -36,12 +36,14 @@ See requirements.txt / README.md.
 import concurrent.futures
 import ctypes
 import faulthandler
+import functools
 import html
 import json
 import math
 import os
 import random
 import re
+import ssl
 import sys
 import threading
 import time
@@ -66,14 +68,16 @@ import pywintypes
 from PyQt5.QtCore import Qt, QTimer, QRect, QRectF, QPointF, QSize, QObject, QEvent, pyqtSignal
 from PyQt5.QtGui import (
     QPixmap, QImage, QImageReader, QIcon, QMovie, QPainter, QColor, QBrush, QPainterPath,
-    QPen, QFont, QFontMetrics, QTransform, QLinearGradient, QRadialGradient, QConicalGradient
+    QPen, QFont, QFontMetrics, QTransform, QLinearGradient, QRadialGradient, QConicalGradient,
+    QPolygonF
 )
 from PyQt5.QtWidgets import (
     QApplication, QFrame, QGraphicsScene, QGraphicsView, QGraphicsPixmapItem,
     QFileDialog, QSystemTrayIcon, QMenu, QAction,
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider,
     QCheckBox, QPushButton, QComboBox, QColorDialog, QGridLayout, QListWidget,
-    QListWidgetItem, QStackedWidget, QScrollArea, QAbstractItemView, QSizePolicy
+    QListWidgetItem, QStackedWidget, QScrollArea, QAbstractItemView, QSizePolicy,
+    QInputDialog, QLineEdit, QMessageBox
 )
 import cv2
 import numpy as np
@@ -132,7 +136,7 @@ def _log_unhandled_exception(exc_type, exc, tb):
 sys.excepthook = _log_unhandled_exception
 
 APP_NAME = "Floating Media Wallpaper"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.3.0"
 SOURCE_URL = ""  # the public source repository, shown under About once there is one
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
@@ -205,6 +209,7 @@ DEFAULT_CONFIG = {
     "audio_visualizer_glow": False,
     "space_webb": True,
     "space_hubble": True,
+    "space_roman": True,
     "space_other": True,
     "space_ground": False,
     "space_show_older": True,
@@ -226,6 +231,7 @@ DEFAULT_CONFIG = {
     "space_daily_older": 10,
     "space_daily_download_mb": 500,
     "space_cache_mb": 1000,
+    "active_preset": "",
 }
 
 # Values a hand-edited config.txt may use. Anything else falls back to the default.
@@ -320,7 +326,7 @@ PRESETS = {
         "photo_caption": "none", "photo_tilt": 0, "photo_shadow": False, "corner_radius": 18,
         "scale_multiplier": 1.0, "speed_multiplier": 1.0, "background_mode": "scroll",
         "background_fit": "fill"}),
-    "Deep space": ("New Webb and Hubble images, slowly zooming into the detail. Uses the internet.", {
+    "Deep space": ("New Webb, Hubble and Roman images, slowly zooming into the detail. Uses the internet.", {
         "enable_images": False, "enable_background": True, "background_mode": "space"}),
     "Music": ("A round visualizer over softly scrolling photos.", {
         "enable_images": True, "enable_background": True, "enable_audio_visualizer": True,
@@ -438,6 +444,7 @@ CONFIG_FIELDS = [
     ("audio_visualizer_glow", "Soft glow around it. Costs a bit more CPU per redraw."),
     ("space_webb", "Space telescopes (background_mode = space): show James Webb images."),
     ("space_hubble", "Show Hubble images."),
+    ("space_roman", "Show Nancy Grace Roman images, from NASA."),
     ("space_other", "Show Euclid, Chandra, Spitzer and other space telescope images."),
     ("space_ground", "Show images from NOIRLab's telescopes on the ground."),
     ("space_show_older", "true = new images first, then the whole archive. false = only images\n"
@@ -454,7 +461,7 @@ CONFIG_FIELDS = [
                            "# screen pixel: full detail, never stretched. Just under 100 keeps stars\n"
                            "# steadier while it floats."),
     ("space_show_title", "Show the image's name and release date. The credit always shows,\n"
-                         "# because the images' licence (CC BY 4.0) requires it."),
+                         "# because the observatories require it."),
     ("space_caption_position", "bottom_right, bottom_left, top_right or top_left."),
     ("space_fps", "Frame rate while zooming. Each frame redraws the whole screen, so\n"
                   "# lower = much less CPU."),
@@ -470,6 +477,7 @@ CONFIG_FIELDS = [
                                 "# saved images."),
     ("space_cache_mb", "Disk space for saved images, in MB (100-10000). Least recently shown\n"
                        "# go first."),
+    ("active_preset", "The saved preset in use, if any. The presets themselves are in presets.json."),
 ]
 
 
@@ -563,7 +571,100 @@ def sanitize_config(cfg):
     for key in CONFIG_COLORS:
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", str(cfg.get(key, ""))):
             cfg[key] = DEFAULT_CONFIG[key]
+    cfg["active_preset"] = clean_preset_name(cfg.get("active_preset"))
     return cfg
+
+
+# --------------------------------------------------------------------------
+# Saved presets: presets.json, next to config.txt. They hold how things look,
+# never folders or performance limits. People may share the file, so nothing
+# in it is trusted.
+# --------------------------------------------------------------------------
+PRESETS_PATH = CONFIG_PATH.with_name("presets.json")
+MAX_PRESETS = 20
+MAX_PRESET_NAME = 30
+NOT_IN_PRESETS = {
+    "folder", "include_subfolders_default", "wallpaper_attach_mode", "volume", "active_preset",
+    "fps", "cpu_limit_percent", "pause_when_covered", "max_videos", "max_gifs", "video_fps", "background_fps",
+    "audio_visualizer_fps", "battery_saver_enabled", "battery_saver_fps", "battery_saver_item_count",
+    # Downloads and storage. Switching these back and forth would delete and refetch images.
+    "space_show_older", "space_recent_days", "space_check_hours", "space_fps", "space_gpu", "space_max_megapixels",
+    "space_battery", "space_saved_only", "space_daily_older", "space_daily_download_mb", "space_cache_mb",
+}
+PRESET_KEYS = [key for key in DEFAULT_CONFIG if key not in NOT_IN_PRESETS]
+# For keys without a CONFIG_RANGES entry. Wider than the sliders, since config.txt may go beyond those.
+PRESET_RANGES = {
+    "item_count": (1, 500), "scale_multiplier": (0.05, 10), "speed_multiplier": (0, 20), "corner_radius": (0, 1000),
+    "transparency_variation": (0, 100), "item_half_life_minutes": (0, 100000), "background_blur": (0, 500),
+    "background_scroll_speed": (0, 5000), "audio_visualizer_size": (10, 1000),
+}
+
+
+def clean_preset_name(name):
+    """One line of visible text."""
+    text = "".join(c if c.isprintable() else " " for c in str(name or "")[:200])
+    return re.sub(r"\s+", " ", text).strip()[:MAX_PRESET_NAME].strip()
+
+
+def clean_preset_values(values):
+    """Every preset key, with the default for anything missing or wrong."""
+    clean = {}
+    for key in PRESET_KEYS:
+        default = DEFAULT_CONFIG[key]
+        value = values.get(key, default)
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        if isinstance(default, bool):
+            good = isinstance(value, bool)
+        elif isinstance(default, (int, float)):
+            good = number and abs(value) < 1e9  # also false for NaN
+        else:
+            good = isinstance(value, str)
+        if not good:
+            value = default
+        elif number:
+            low, high = PRESET_RANGES.get(key) or CONFIG_RANGES[key]
+            value = type(default)(min(high, max(low, value)))
+        clean[key] = value
+    return {key: value for key, value in sanitize_config({**DEFAULT_CONFIG, **clean}).items() if key in clean}
+
+
+def load_presets():
+    """[{"name": ..., "values": {...}}], in the order they were made."""
+    presets = []
+    try:
+        if PRESETS_PATH.stat().st_size > 1_000_000:
+            raise ValueError("the file is too large")
+        for item in json.loads(PRESETS_PATH.read_text(encoding="utf-8"))["presets"]:
+            if not isinstance(item, dict) or not isinstance(item.get("values"), dict):
+                continue
+            name = clean_preset_name(item.get("name"))
+            if name and len(presets) < MAX_PRESETS and not find_preset(presets, name):
+                presets.append({"name": name, "values": clean_preset_values(item["values"])})
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as e:
+        print(f"[presets] Could not read presets.json: {e}")
+        try:  # saving a new preset would otherwise overwrite what might be repairable
+            os.replace(PRESETS_PATH, PRESETS_PATH.with_name("presets.unreadable.json"))
+        except OSError:
+            pass
+    return presets
+
+
+def save_presets(presets):
+    """True if they were saved."""
+    try:
+        temp = PRESETS_PATH.with_suffix(".tmp")
+        temp.write_text(json.dumps({"presets": presets}, indent=1, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp, PRESETS_PATH)
+        return True
+    except OSError as e:
+        print(f"[presets] Could not save presets.json: {e}")
+        return False
+
+
+def find_preset(presets, name):
+    return next((p for p in presets if p["name"].casefold() == str(name).casefold()), None)
 
 
 def parse_folders(value):
@@ -2598,21 +2699,26 @@ class BackgroundLayer:
 # JPEGs of a sane size before they're decoded, names are checked before they
 # touch the disk, and text is only ever painted as plain text.
 #
-# The images are CC BY 4.0, which requires a visible credit, so the credit line
-# isn't optional.
+# The ESA and NOIRLab images are CC BY 4.0, which requires a visible credit, and
+# NASA asks to be named as the source, so the credit line isn't optional.
 # --------------------------------------------------------------------------
 SPACE_FEEDS = {
     "webb": "https://esawebb.org/images/d2d/",
     "hubble": "https://esahubble.org/images/d2d/",
     "noirlab": "https://noirlab.edu/public/images/d2d/",
+    # NASA Science's catalogue of Roman releases (1217464 is its Roman section).
+    "roman": "https://science.nasa.gov/wp-json/wp/v2/stma?parent=1217464&per_page=100&orderby=date"
+             "&_fields=id,date,link,title,acf",
 }
 SPACE_HOSTS = {"esawebb.org", "cdn.esawebb.org", "esahubble.org", "cdn.esahubble.org",
-               "www.esawebb.org", "www.esahubble.org", "noirlab.edu", "storage.noirlab.edu"}
+               "www.esawebb.org", "www.esahubble.org", "noirlab.edu", "storage.noirlab.edu",
+               "science.nasa.gov", "assets.science.nasa.gov"}
 # Settings switch -> the feeds that carry that telescope's images.
 SPACE_SWITCH_FEEDS = {
-    "space_webb": ("webb",), "space_hubble": ("hubble",),
+    "space_webb": ("webb",), "space_hubble": ("hubble",), "space_roman": ("roman",),
     "space_other": ("hubble", "webb"), "space_ground": ("noirlab",),
 }
+SPACE_BLOCK = 32  # image pixels
 SPACE_FEED_LIMIT = 8 * 1024 * 1024
 SPACE_IMAGE_LIMIT = 400 * 1024 * 1024
 SPACE_MAX_ENTRIES = 4000
@@ -2641,7 +2747,29 @@ class _SpaceRedirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-_space_opener = urllib.request.build_opener(_SpaceRedirects)
+def _secure_context():
+    """Normal certificate checks, with a better list of trusted roots. Windows
+    keeps expired copies of some, and Python fails on those even when the site
+    sends a good one (science.nasa.gov did). It also only fetches roots once
+    they're needed, so a new PC may lack some: certifi has them all."""
+    system = ssl.create_default_context()
+    now = time.time()
+    trusted = [der for der, info in zip(system.get_ca_certs(binary_form=True), system.get_ca_certs())
+               if ssl.cert_time_to_seconds(info["notAfter"]) > now]
+    context = ssl.create_default_context(cadata=b"".join(trusted)) if trusted else system
+    try:
+        import certifi
+        context.load_verify_locations(cafile=certifi.where())
+    except Exception as e:
+        print(f"[space] Using only Windows' list of trusted sites: {e}")
+    return context
+
+
+@functools.lru_cache(maxsize=1)
+def _space_opener():
+    return urllib.request.build_opener(_SpaceRedirects, urllib.request.HTTPSHandler(context=_secure_context()))
+
+
 
 
 def _space_download(url, limit, cancel, write):
@@ -2650,12 +2778,15 @@ def _space_download(url, limit, cancel, write):
         raise ValueError("address isn't one of the known observatories")
     request = urllib.request.Request(url, headers={"User-Agent": SPACE_USER_AGENT})
     total = 0
-    with _space_opener.open(request, timeout=30) as response:
+    with _space_opener().open(request, timeout=30) as response:
         while True:
             if cancel():
                 raise InterruptedError("cancelled")
             chunk = response.read(256 * 1024)
             if not chunk:
+                # Python doesn't report a connection that ends too early.
+                if total < int(response.headers.get("Content-Length") or 0):
+                    raise urllib.error.URLError("the download was cut off")
                 return total
             total += len(chunk)
             if total > limit:
@@ -2677,6 +2808,8 @@ def _space_telescopes(facilities, feed):
             found.add("space_webb")
         elif "hubble" in name:
             found.add("space_hubble")
+        elif "roman" in name.split():
+            found.add("space_roman")
         elif any(word in name for word in ("euclid", "chandra", "spitzer", "xmm", "galex", "herschel")):
             found.add("space_other")
     if not found and feed == "noirlab":
@@ -2730,6 +2863,59 @@ def parse_space_feed(data, feed):
     return entries
 
 
+def _roman_file(downloads, max_megapixels):
+    """The smallest JPEG that still gives all the detail the memory limit allows."""
+    files = []
+    for item in downloads or []:
+        try:
+            width, height, size = int(item["width"]), int(item["height"]), int(item["size"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if width > 0 and height > 0:
+            files.append((str(item.get("name")), width, height, size, str(item.get("url"))))
+    # Mosaics have black steps around them. If there's a version cropped to
+    # avoid those, use it. Not all its sizes are named so, but they share its shape.
+    shape = next((w / h for name, w, h, _, _ in files if "crop" in name.lower()), None)
+    best, best_rank = None, None
+    for _, width, height, size, url in files:
+        factor = space_decode_factor(width, height, max_megapixels)
+        if (not factor or not url.lower().endswith((".jpg", ".jpeg")) or not 0 < size <= 150e6
+                or width * height > 1e9 or (shape and abs(width / height / shape - 1) > 0.02)):
+            continue
+        # Sizes a few pixels apart are the same picture: then the smaller file wins.
+        rank = (round(math.log(width / factor), 1), -size)
+        if best_rank is None or rank > best_rank:
+            best, best_rank = (url, width, height, size), rank
+    return best
+
+
+def parse_roman_feed(data, max_megapixels):
+    """NASA's records -> entries. Sky photos have coordinates and name Roman as
+    the source of the data, unlike the video tours, graphics and Hubble images."""
+    entries = []
+    for item in data if isinstance(data, list) else []:
+        try:
+            fields = item["acf"]
+            source = f"{fields.get('data_instrument')} {fields.get('data_description')}"
+            if not (fields.get("object_right_ascension") and fields.get("object_declination")
+                    and re.search(r"\bRoman\b", source)):
+                continue
+            file = _roman_file(fields.get("downloads"), max_megapixels)
+            if file is None:
+                continue
+            entry = {
+                "feed": "roman", "id": f"{item['link'].rstrip('/').rsplit('/', 1)[-1][:60]}-{file[1]}",
+                "url": file[0], "page": item["link"], "title": _plain_text(item["title"]["rendered"], 160),
+                "credit": _plain_text(fields.get("credits"), 800), "date": str(item.get("date"))[:10],
+                "width": file[1], "height": file[2], "size": file[3], "telescopes": ["space_roman"],
+            }
+            if check_space_entry(entry):
+                entries.append(entry)
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+            continue
+    return entries
+
+
 def space_decode_factor(width, height, max_megapixels):
     """JPEGs can be decoded at 1/2, 1/4 or 1/8 size, which keeps the huge ones
     within the memory limit."""
@@ -2739,12 +2925,47 @@ def space_decode_factor(width, height, max_megapixels):
     return 0
 
 
+class SpaceImageUseless(ValueError):
+    """Damaged, or nothing much to see. No point in ever downloading it again."""
+
+
+def space_content(image):
+    """Where an image has anything in it: one bool per SPACE_BLOCK square. The
+    brightest pixel decides, so a star field on black sky counts as full."""
+    b = SPACE_BLOCK
+    rows, columns = max(1, image.shape[0] // b), max(1, image.shape[1] // b)
+    lit = np.empty((rows, columns), bool)
+    for row in range(rows):
+        brightest = image[row * b:(row + 1) * b].max(axis=0)
+        lit[row] = brightest[:columns * b].reshape(columns, -1).max(axis=1) > 40
+    return lit
+
+
+def trim_space_image(image):
+    """Cuts away an empty canvas around the picture. Some images are a small
+    picture in the middle of a large black one."""
+    lit = space_content(image)
+    rows, columns = np.flatnonzero(lit.mean(axis=1) > 0.02), np.flatnonzero(lit.mean(axis=0) > 0.02)
+    if not len(rows) or not len(columns):
+        raise SpaceImageUseless("the image is empty")
+    # The last block also stands for the few pixels left over after it.
+    top, left = rows[0] * SPACE_BLOCK, columns[0] * SPACE_BLOCK
+    bottom = image.shape[0] if rows[-1] == len(lit) - 1 else (rows[-1] + 1) * SPACE_BLOCK
+    right = image.shape[1] if columns[-1] == lit.shape[1] - 1 else (columns[-1] + 1) * SPACE_BLOCK
+    if (bottom - top) * (right - left) > 0.9 * image.shape[0] * image.shape[1]:
+        return image
+    if right - left < 1920 or bottom - top < 1080:
+        raise SpaceImageUseless("it's a small picture on an empty canvas")
+    return image[top:bottom, left:right].copy()  # a copy, so the rest can be freed
+
+
 def load_space_image(path, max_megapixels):
     """Worker thread. A BGR array. Checks the header before decoding anything."""
     reader = QImageReader(str(path))
-    size = reader.size()
-    if bytes(reader.format()) != b"jpeg" or not size.isValid():
-        raise ValueError("not a JPEG image")
+    size, kind = reader.size(), bytes(reader.format())
+    del reader  # it keeps the file open, and then a bad one can't be deleted
+    if kind != b"jpeg" or not size.isValid():
+        raise SpaceImageUseless("not a JPEG image")
     factor = space_decode_factor(size.width(), size.height(), max_megapixels)
     if not factor:
         raise ValueError("image is too large")
@@ -2753,8 +2974,8 @@ def load_space_image(path, max_megapixels):
     # Not cv2.imread: it can't open paths with non-English characters.
     image = cv2.imdecode(np.fromfile(str(path), np.uint8), flags | cv2.IMREAD_IGNORE_ORIENTATION)
     if image is None:
-        raise ValueError("image could not be decoded")
-    return image
+        raise SpaceImageUseless("image could not be decoded")
+    return trim_space_image(image)
 
 
 def find_space_spots(image, count, box_w, box_h):
@@ -2870,12 +3091,15 @@ class SpaceTour:
     FLOAT_PIXELS = 12.0  # screen pixels a second while floating
     TILE = 256
     EXIT_ZOOM = 1.3
+    TRIES = 6  # paths to try if one passes over empty black areas
+    FULL_ENOUGH, LEAST_FULL = 0.6, 0.35  # see _emptiest
 
     def __init__(self, image, entry, view_w, view_h, seconds, float_seconds, speed, closest, spin=0.0,
                  still=False):
         self.entry = entry
         self.still = still
         self.view = (view_w, view_h)
+        self._widened = {}
         height, width = image.shape[:2]
         self.image_size = (width, height)
         self.widest = max(view_w / width, view_h / height)  # the image just fills the screen
@@ -2885,14 +3109,42 @@ class SpaceTour:
         self.closest_w = view_w / self.deepest
         self.wide_step = max(0, math.floor(-math.log2(self.widest) + 1e-9))
         spots = find_space_spots(image, 8, self.closest_w, view_h / self.deepest)
-        if still:
-            self._path = np.array([self._fit(*spots[0], view_w / self.widest, 0.0)])
-        else:
-            self._path = self._wander(spots, seconds, float_seconds, speed,
-                                      self._spin_for(math.radians(spin) / 60, seconds))
+        content = space_content(image)
+        best = -1.0
+        for _ in range(1 if still else self.TRIES):
+            if still:
+                path = np.array([self._fit(*spots[0], view_w / self.widest, 0.0)])
+            else:
+                path = self._wander(spots, seconds, float_seconds, speed,
+                                    self._spin_for(math.radians(spin) / 60, seconds))
+            emptiest = self._emptiest(path, content)
+            if emptiest > best:
+                best, self._path = emptiest, path
+            if best >= self.FULL_ENOUGH:
+                break
+        if best < self.LEAST_FULL:
+            raise SpaceImageUseless("too much of it is empty")
         self._build_levels(image)
 
     # ---- the path
+    def _emptiest(self, path, content):
+        """How full the emptiest view along a path is, 0 to 1: the share of a
+        16 x 9 grid over the screen with something to see in it."""
+        full = 1.0
+        across, down = np.meshgrid((np.arange(48) + 0.5) / 48 - 0.5, (np.arange(27) + 0.5) / 27 - 0.5)
+        down = down * self.view[1] / self.view[0]
+        # Large views have more blocks than points to check, so widen each block.
+        for cx, cy, w, angle in path[::self.SAMPLES]:
+            reach = max(1, round(w / 48 / SPACE_BLOCK)) | 1
+            if reach not in self._widened:
+                self._widened[reach] = cv2.dilate(content.astype(np.uint8), np.ones((reach, reach), np.uint8))
+            c, s = math.cos(angle) * w, math.sin(angle) * w
+            x = ((cx + across * c - down * s) / SPACE_BLOCK).astype(int).clip(0, content.shape[1] - 1)
+            y = ((cy + across * s + down * c) / SPACE_BLOCK).astype(int).clip(0, content.shape[0] - 1)
+            cells = self._widened[reach][y, x].reshape(9, 3, 16, 3).max(axis=(1, 3))
+            full = min(full, float(cells.mean()))
+        return full
+
     def _bounds(self, angle):
         """Width and height of the box around a tilted view, per unit of its width."""
         c, s, shape = np.abs(np.cos(angle)), np.abs(np.sin(angle)), self.view[1] / self.view[0]
@@ -3135,7 +3387,9 @@ class SpaceFeed:
         self._loaded = False
         self._entries = {}  # "feed_id" -> entry
         self._seen = []  # keys, oldest first
-        self._bad = set()
+        self._bad = set()  # skipped until the next start
+        self._useless = []  # skipped for good
+        self._asked = set()  # feeds answered since the start, even if with nothing useful
         self._checked = 0.0
         self._tried = 0.0
         self._used_day, self._used_bytes, self._used_older = "", 0, 0
@@ -3222,7 +3476,8 @@ class SpaceFeed:
         found, taken = [], set()
         for entry in sorted(self._entries.values(), key=lambda e: e["date"], reverse=True):
             same = (entry["title"].lower(), entry["width"], entry["height"])
-            if same in taken or self._key(entry) in self._bad or not self.wanted(entry):
+            key = self._key(entry)
+            if same in taken or key in self._bad or key in self._useless or not self.wanted(entry):
                 continue
             taken.add(same)
             found.append(entry)
@@ -3295,6 +3550,7 @@ class SpaceFeed:
             data = json.loads((self.folder / "index.json").read_text(encoding="utf-8"))
             self._entries = {self._key(e): e for e in data.get("entries", []) if check_space_entry(e)}
             self._seen = [str(k) for k in data.get("seen", [])][-SPACE_MAX_ENTRIES:]
+            self._useless = [str(k) for k in data.get("useless", [])][-SPACE_MAX_ENTRIES:]
             self._checked = min(time.time(), float(data.get("checked", 0)))
             self._used_day, self._used_bytes = str(data.get("day", "")), max(0, int(data.get("bytes", 0)))
             self._used_older = max(0, int(data.get("older", 0)))
@@ -3304,7 +3560,7 @@ class SpaceFeed:
             print(f"[space] Saved image list could not be read, starting a new one: {e}")
 
     def _save(self):
-        data = {"entries": list(self._entries.values()), "seen": self._seen, "checked": self._checked,
+        data = {"entries": list(self._entries.values()), "seen": self._seen, "useless": self._useless, "checked": self._checked,
                 "day": self._used_day, "bytes": self._used_bytes, "older": self._used_older}
         temp = self.folder / "index.json.part"
         temp.write_text(json.dumps(data), encoding="utf-8")
@@ -3312,9 +3568,18 @@ class SpaceFeed:
 
     def _fetch_page(self, feed, page):
         chunks = []
-        url = SPACE_FEEDS[feed] + (f"?page={page}" if page > 1 else "")
+        url = SPACE_FEEDS[feed]
+        if page > 1:
+            url += f"{'&' if '?' in url else '?'}page={page}"
         self._count_download(_space_download(url, SPACE_FEED_LIMIT, self._cancelled, chunks.append))
         data = json.loads(b"".join(chunks).decode("utf-8"))
+        if feed == "roman":
+            entries = parse_roman_feed(data, self.cfg.get("space_max_megapixels", 100))
+            if page == 1:  # the file chosen depends on the memory limit, so drop earlier choices
+                self._entries = {k: e for k, e in self._entries.items() if e["feed"] != feed}
+            self._entries.update((self._key(e), e) for e in entries)
+            # It doesn't say how many pages there are, only whether this one is full.
+            return page + (len(data) == 100)
         for entry in parse_space_feed(data, feed):
             self._entries[self._key(entry)] = entry
         return max(1, math.ceil(int(data.get("Count") or 0) / 100))
@@ -3323,7 +3588,7 @@ class SpaceFeed:
         if self._no_network():
             return
         feeds = {f for switch, names in SPACE_SWITCH_FEEDS.items() if self.cfg.get(switch) for f in names}
-        missing = {f for f in feeds if not any(e["feed"] == f for e in self._entries.values())}
+        missing = {f for f in feeds - self._asked if not any(e["feed"] == f for e in self._entries.values())}
         now = time.time()
         due = now - self._checked > self.cfg.get("space_check_hours", 6) * 3600
         if not (due or missing) or now - self._tried < 60:
@@ -3335,6 +3600,7 @@ class SpaceFeed:
         for feed in sorted(feeds if due else missing):
             try:
                 pages = self._fetch_page(feed, 1)
+                self._asked.add(feed)
                 if self.cfg.get("space_show_older", True) and pages > 1:
                     # A different slice of the archive each time.
                     self._fetch_page(feed, random.randint(2, pages))
@@ -3412,6 +3678,9 @@ class SpaceFeed:
             # This image is the problem, not the connection.
             print(f"[space] Skipping '{entry['title']}': {e}")
             self._bad.add(key)
+            if isinstance(e, SpaceImageUseless):
+                self._useless.append(key)
+                self._save()
             self._path(entry).unlink(missing_ok=True)
             return None
         except OSError:
@@ -3461,7 +3730,7 @@ class SpaceFeed:
 def space_settings(cfg):
     """What a prepared image depends on."""
     return tuple(cfg.get(key) for key in (
-        "space_webb", "space_hubble", "space_other", "space_ground", "space_show_older",
+        "space_webb", "space_hubble", "space_roman", "space_other", "space_ground", "space_show_older",
         "space_recent_days", "space_saved_only", "space_motion", "space_float_seconds", "space_speed", "space_spin",
         "space_closest_zoom", "space_max_megapixels"))
 
@@ -3731,7 +4000,11 @@ class SpaceLayer:
             entry = self.tour.entry
             title = entry["title"] if self.cfg.get("space_show_title", True) else ""
             when = datetime.strptime(entry["date"], "%Y-%m-%d")
-            detail = f"Credit: {entry['credit']} (CC BY 4.0)"
+            detail = f"Credit: {entry['credit']}"
+            if entry["feed"] == "roman":  # NASA's own images aren't under that licence
+                detail = detail.replace("Credit: Image: ", "Credit: ")
+            else:
+                detail += " (CC BY 4.0)"
             if title:
                 detail = f"Released {when.day} {when:%B %Y}\n{detail}"
         corner = self.cfg.get("space_caption_position", "bottom_right")
@@ -4250,6 +4523,15 @@ QListWidget#nav { background: transparent; border: none; outline: 0; font-size: 
 QListWidget#nav::item { padding: 10px 14px; border-radius: 6px; margin: 1px 8px; color: #b6bbc3; }
 QListWidget#nav::item:hover { background: #1e2126; }
 QListWidget#nav::item:selected { background: #24303f; color: #ffffff; }
+QListWidget#favourites { background: transparent; border: none; outline: 0; font-size: 14px; }
+QListWidget#favourites::item { padding: 8px 8px; border-radius: 8px; margin: 2px 8px; color: #dce8f8;
+  background: #1b2a3d; border: 1px solid #2f4967; }
+QListWidget#favourites::item:hover { background: #21344c; }
+QListWidget#favourites::item:selected { background: #2d4d76; border-color: %(accent)s; color: #ffffff; }
+QPushButton#quiet { background: transparent; border: 1px dashed #3d4450; color: #b6bbc3; }
+QPushButton#quiet:hover { border-color: %(accent)s; color: #ffffff; }
+QLineEdit { background: #2a2e35; border: 1px solid #383d46; border-radius: 6px; padding: 6px 10px; }
+QLineEdit:focus { border-color: %(accent)s; }
 QFrame#card, QPushButton#presetCard { background: #1f2227; border: 1px solid #2b2f36; border-radius: 8px; }
 QLabel#presetName { font-size: 14px; font-weight: 600; }
 QPushButton#presetCard:hover { background: #262a31; border-color: %(accent)s; }
@@ -4290,7 +4572,7 @@ FRAME_CHOICES = [("none", "No frame"), ("border", "Thin border"), ("mat", "Galle
 CAPTION_CHOICES = [("none", "No caption"), ("date", "Date"), ("filename", "File name"),
                    ("folder", "Folder name")]
 BG_MODE_CHOICES = [("scroll", "Endless scroll"), ("slideshow", "Still images on a timer"),
-                   ("space", "Space telescopes (see the Space page)")]
+                   ("space", "Space telescopes")]
 SPACE_MOTION_CHOICES = [("wander", "Zoom and float"), ("still", "Still images (least power)")]
 SPACE_BATTERY_CHOICES = [("still", "Still images, no downloads"), ("same", "No change"),
                          ("off", "Turn the background off")]
@@ -4397,6 +4679,29 @@ def _sample_photo(width, height):
     return image
 
 
+def tab_icon(kind, filled):
+    """A ringed planet for Space, and a bookmark for presets: filled in for the one in use."""
+    pixmap = QPixmap(36, 36)
+    pixmap.fill(Qt.transparent)
+    p = QPainter(pixmap)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor(ACCENT), 2.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(QColor(ACCENT) if filled else Qt.NoBrush)
+    if kind == "space":
+        p.drawEllipse(QPointF(18, 18), 8, 8)
+        p.setBrush(Qt.NoBrush)
+        p.translate(18, 18)
+        p.rotate(-24)
+        p.drawEllipse(QPointF(0, 0), 16, 5)
+    else:
+        p.drawPolygon(QPolygonF([QPointF(*xy) for xy in ((10, 5), (26, 5), (26, 31), (18, 24), (10, 31))]))
+    p.end()
+    icon = QIcon()
+    for mode in (QIcon.Normal, QIcon.Selected):  # or Qt tints it when selected
+        icon.addPixmap(pixmap, mode)
+    return icon
+
+
 class SettingsWindow(QWidget):
     PAGES = ("Looks", "Media", "Floating", "Frames", "Background", "Space", "Visualizer", "Performance",
              "General")
@@ -4407,8 +4712,15 @@ class SettingsWindow(QWidget):
         self.apply_cb = apply_cb  # called after any change that should take effect live
         self.status_cb = status_cb  # returns a short description of the attach state
         self.actions = actions  # reload, retry_attach, rescan, media_summary, toggle_pause, is_paused
-        self._syncers = []  # each puts one control back in line with cfg
-        self._conditional = []  # (row, predicate): rows that only apply sometimes
+        self.presets = load_presets()
+        # Pages come and go with presets, so controls are remembered by page.
+        self._building = None  # the page being built
+        self._store = cfg  # what its controls show: cfg, or a preset's values
+        self._syncers = []  # (page, keys, function): puts one control back in line with those settings
+        self._conditional = []  # (page, row, predicate): rows that only apply sometimes
+        self._page_widgets = {}
+        self._preset_headers = {}  # page: function that updates its buttons
+        self._space_status_labels = []
         self._syncing = False
         self._wheel_guard = _IgnoreWheelUnlessFocused(self)
 
@@ -4432,10 +4744,21 @@ class SettingsWindow(QWidget):
         title.setObjectName("appTitle")
         side.addWidget(title)
         side.addSpacing(10)
-        self.nav = QListWidget()
-        self.nav.setObjectName("nav")
-        self.nav.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.nav.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.favourites, self.nav = QListWidget(), QListWidget()
+        for tabs, name in ((self.favourites, "favourites"), (self.nav, "nav")):
+            tabs.setObjectName(name)
+            tabs.setSelectionMode(QAbstractItemView.SingleSelection)
+            tabs.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            tabs.setTextElideMode(Qt.ElideRight)
+        self.favourites.setIconSize(QSize(18, 18))
+        side.addWidget(self.favourites)
+        save_row = QHBoxLayout()
+        save_row.setContentsMargins(12, 2, 12, 6)
+        save_look = QPushButton("+  Save current look")
+        save_look.setObjectName("quiet")
+        save_look.clicked.connect(self._save_new_preset)
+        save_row.addWidget(save_look)
+        side.addLayout(save_row)
         side.addWidget(self.nav, 1)
         self.pause_button = QPushButton()
         self.pause_button.clicked.connect(self._toggle_pause)
@@ -4453,10 +4776,16 @@ class SettingsWindow(QWidget):
                     "Visualizer": self._build_visualizer, "Performance": self._build_performance,
                     "General": self._build_general}
         for name in self.PAGES:
-            self.nav.addItem(name)
+            self._building = name
             builders[name]()
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
-        self.nav.setCurrentRow(0)
+            if name != "Space":  # it has a place of its own, at the top
+                self._add_tab(self.nav, name, name)
+        for preset in self.presets:
+            self._build_preset(preset)
+        self._fill_favourites()
+        for tabs in (self.favourites, self.nav):
+            tabs.currentItemChanged.connect(self._tab_changed)
+        self.show_page("Looks")
 
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
@@ -4481,6 +4810,7 @@ class SettingsWindow(QWidget):
         page.setSpacing(8)
         heading = QLabel(title)
         heading.setObjectName("pageTitle")
+        heading.setTextFormat(Qt.PlainText)  # may be a preset name from a shared file
         page.addWidget(heading)
         text = QLabel(intro)
         text.setObjectName("pageIntro")
@@ -4488,6 +4818,7 @@ class SettingsWindow(QWidget):
         page.addWidget(text)
         page.addSpacing(6)
         self.stack.addWidget(scroll)
+        self._page_widgets[self._building] = scroll
         return page
 
     def _section(self, page, title, show_if=None):
@@ -4495,7 +4826,7 @@ class SettingsWindow(QWidget):
         label.setObjectName("sectionTitle")
         page.addWidget(label)
         if show_if:
-            self._conditional.append((label, show_if))
+            self._conditional.append((self._building, label, show_if))
 
     def _row(self, page, label, control, hint=None, show_if=None):
         row = QWidget()
@@ -4517,7 +4848,7 @@ class SettingsWindow(QWidget):
             outer.addWidget(note)
         page.addWidget(row)
         if show_if:
-            self._conditional.append((row, show_if))
+            self._conditional.append((self._building, row, show_if))
         return row
 
     def _hint(self, page, text):
@@ -4527,6 +4858,9 @@ class SettingsWindow(QWidget):
         page.addWidget(note)
         return note
 
+    def _on_sync(self, function, *keys):
+        self._syncers.append((self._building, keys, function))
+
     def _guard_wheel(self, widget):
         widget.setFocusPolicy(Qt.StrongFocus)
         widget.installEventFilter(self._wheel_guard)
@@ -4534,6 +4868,7 @@ class SettingsWindow(QWidget):
     def _slider(self, page, label, key, low, high, suffix="", factor=1, hint=None, show_if=None,
                 as_float=False):
         """factor: slider steps per config unit, for values like 1.5."""
+        store = self._store
         holder = QWidget()
         line = QHBoxLayout(holder)
         line.setContentsMargins(0, 0, 0, 0)
@@ -4555,7 +4890,7 @@ class SettingsWindow(QWidget):
             return float(value) if as_float or factor != 1 else int(value)
 
         def apply_value():
-            self._set(key, to_cfg(slider.value()))
+            self._set(key, to_cfg(slider.value()), store)
 
         # Track clicks and arrow keys change the value without a "release", so
         # those apply after a short pause. A drag applies only when let go.
@@ -4573,17 +4908,18 @@ class SettingsWindow(QWidget):
         slider.sliderReleased.connect(apply_value)
 
         def sync():
-            slider.setValue(round(float(self.cfg.get(key, DEFAULT_CONFIG[key])) * factor))
+            slider.setValue(round(float(store.get(key, DEFAULT_CONFIG[key])) * factor))
             value_label.setText(text_for(slider.value()))
 
-        self._syncers.append(sync)
+        self._on_sync(sync, key)
         self._row(page, label, holder, hint, show_if)
         return slider
 
     def _check(self, page, label, key, hint=None, show_if=None, on_value=True, off_value=False):
+        store = self._store
         box = QCheckBox(label)
-        box.toggled.connect(lambda v: self._set(key, on_value if v else off_value))
-        self._syncers.append(lambda: box.setChecked(self.cfg.get(key) == on_value))
+        box.toggled.connect(lambda v: self._set(key, on_value if v else off_value, store))
+        self._on_sync(lambda: box.setChecked(store.get(key) == on_value), key)
         row = QWidget()
         outer = QVBoxLayout(row)
         outer.setContentsMargins(0, 3, 0, 3)
@@ -4597,49 +4933,51 @@ class SettingsWindow(QWidget):
             outer.addWidget(note)
         page.addWidget(row)
         if show_if:
-            self._conditional.append((row, show_if))
+            self._conditional.append((self._building, row, show_if))
         return box
 
     def _combo(self, page, label, key, choices, hint=None, show_if=None):
+        store = self._store
         combo = QComboBox()
         self._guard_wheel(combo)
         for value, text in choices:
             combo.addItem(text, value)
-        combo.currentIndexChanged.connect(lambda _i: self._set(key, combo.currentData()))
+        combo.currentIndexChanged.connect(lambda _i: self._set(key, combo.currentData(), store))
 
         def sync():
-            index = combo.findData(self.cfg.get(key))
+            index = combo.findData(store.get(key))
             combo.setCurrentIndex(max(0, index))
 
-        self._syncers.append(sync)
+        self._on_sync(sync, key)
         self._row(page, label, combo, hint, show_if)
         return combo
 
     def _color(self, page, label, key, show_if=None):
+        store = self._store
         button = QPushButton()
         button.setFixedHeight(30)
 
         def sync():
-            value = self.cfg.get(key, DEFAULT_CONFIG[key])
+            value = store.get(key, DEFAULT_CONFIG[key])
             text = "#111111" if QColor(value).lightness() > 130 else "#ffffff"
             button.setText(value.upper())
             button.setStyleSheet(f"background: {value}; color: {text}; border: 1px solid #383d46;")
 
         def pick():
-            colour = QColorDialog.getColor(QColor(self.cfg.get(key)), self, label)
+            colour = QColorDialog.getColor(QColor(store.get(key)), self, label)
             if colour.isValid():
-                self._set(key, colour.name())
-                sync()
+                self._set(key, colour.name(), store)
 
         button.clicked.connect(pick)
-        self._syncers.append(sync)
+        self._on_sync(sync, key)
         self._row(page, label, button, None, show_if)
         return button
 
     # ---- pages
     def _build_looks(self):
         page = self._page("Looks", "Start from a look, then fine-tune it on the other pages. "
-                                   "Looks don't change your folders or performance limits.")
+                                   "Looks don't change your folders or performance limits. "
+                                   "Save one you like, and it gets a tab of its own on the left.")
         grid = QGridLayout()
         grid.setSpacing(10)
         for i, (name, (description, _values)) in enumerate(PRESETS.items()):
@@ -4666,7 +5004,8 @@ class SettingsWindow(QWidget):
         page.addStretch(1)
 
     def _build_media(self):
-        page = self._page("Media", "Choose which folders your photos and videos come from.")
+        page = self._page("Media", "Choose where your images come from: your own folders, and space telescopes.")
+        self._section(page, "Your folders")
         self.no_folder_label = QLabel("Add a folder to get started.")
         self.no_folder_label.setObjectName("warning")
         page.addWidget(self.no_folder_label)
@@ -4689,9 +5028,13 @@ class SettingsWindow(QWidget):
         self.media_summary_label = QLabel()
         self.media_summary_label.setObjectName("hint")
         page.addWidget(self.media_summary_label)
-        self._syncers.append(self._rebuild_folder_rows)
+        self._on_sync(self._rebuild_folder_rows)
         self._section(page, "New folders")
         self._check(page, "Include subfolders when I add a folder", "include_subfolders_default")
+        self._section(page, "Space telescopes")
+        self._space_switch(page)
+        self._telescope_checks(page, show_if=self._space_on)
+        self._space_buttons(page)
         page.addStretch(1)
 
     def _rebuild_folder_rows(self):
@@ -4802,6 +5145,7 @@ class SettingsWindow(QWidget):
         slideshow = lambda: self.cfg.get("background_mode") == "slideshow"
         self._combo(page, "Style", "background_mode", BG_MODE_CHOICES)
         own_images = lambda: self.cfg.get("background_mode") != "space"
+        self._space_controls(page)
         self._combo(page, "Fit", "background_fit", FIT_CHOICES, show_if=own_images)
         self._slider(page, "Blur", "background_blur", 0, 100, show_if=own_images,
                      hint="0 = sharp. With 'Show the whole photo', this only blurs the backdrop behind it. "
@@ -4823,17 +5167,10 @@ class SettingsWindow(QWidget):
     def _build_space(self):
         page = self._page("Space telescopes", "Pulls in the newest images as the observatories release them, then "
                                               "slowly zooms in and out on the detail. While this is on, the app "
-                                              "connects to esawebb.org, esahubble.org and, if you pick it, "
-                                              "noirlab.edu.")
-        use = QCheckBox("Use space telescope images as my background")
-        use.toggled.connect(self._set_space_mode)
-        self._syncers.append(lambda: use.setChecked(self._space_on()))
-        page.addWidget(use)
-        self.space_status_label = QLabel()
-        self.space_status_label.setObjectName("hint")
-        self.space_status_label.setTextFormat(Qt.PlainText)  # titles come from the internet
-        self.space_status_label.setWordWrap(True)
-        page.addWidget(self.space_status_label)
+                                              "connects to esawebb.org, esahubble.org, nasa.gov and, if you "
+                                              "pick it, noirlab.edu.")
+        self._space_switch(page)
+        self._space_status(page)
         buttons = QHBoxLayout()
         for text, action in (("Next image", "space_next"), ("Check for new images", "space_check"),
                              ("Read about this image", "space_page")):
@@ -4844,10 +5181,7 @@ class SettingsWindow(QWidget):
         page.addLayout(buttons)
 
         self._section(page, "Telescopes")
-        self._check(page, "James Webb", "space_webb")
-        self._check(page, "Hubble", "space_hubble")
-        self._check(page, "Euclid, Chandra, Spitzer and other space telescopes", "space_other")
-        self._check(page, "Telescopes on the ground (NOIRLab)", "space_ground")
+        self._telescope_checks(page)
         self._hint(page, "An image made by several space telescopes needs all of them switched on.")
 
         self._section(page, "Which images")
@@ -4874,7 +5208,7 @@ class SettingsWindow(QWidget):
 
         self._section(page, "Caption")
         self._check(page, "Show the image's name and date", "space_show_title",
-                    hint="The credit always shows, because the images' licence requires it.")
+                    hint="The credit always shows, because the observatories require it.")
         self._combo(page, "Position", "space_caption_position", CORNER_CHOICES)
 
         self._section(page, "Power and downloads")
@@ -4893,6 +5227,265 @@ class SettingsWindow(QWidget):
                           "into the giants, but each 100 MP needs about 300 MB for a moment.")
         self._hint(page, "The frame rate limit is on the Performance page.")
         page.addStretch(1)
+
+    # ---- parts of the Space page that also show under Media, Background and presets
+    def _space_switch(self, page):
+        use = QCheckBox("Use space telescope images as my background")
+        use.toggled.connect(self._set_space_mode)
+        self._on_sync(lambda: use.setChecked(self._space_on()), "enable_background", "background_mode")
+        page.addWidget(use)
+
+    def _space_status(self, page, show_if=None):
+        label = QLabel()
+        label.setObjectName("hint")
+        label.setTextFormat(Qt.PlainText)  # titles come from the internet
+        label.setWordWrap(True)
+        page.addWidget(label)
+        self._space_status_labels.append(label)
+        if show_if:
+            self._conditional.append((self._building, label, show_if))
+
+    def _telescope_checks(self, page, show_if=None):
+        for label, key in (("James Webb", "space_webb"), ("Hubble", "space_hubble"),
+                           ("Nancy Grace Roman", "space_roman"),
+                           ("Euclid, Chandra, Spitzer and other space telescopes", "space_other"),
+                           ("Telescopes on the ground (NOIRLab)", "space_ground")):
+            self._check(page, label, key, show_if=show_if)
+
+    def _space_camera(self, page, show_if):
+        moving = lambda store=self._store: show_if() and store.get("space_motion") == "wander"
+        self._slider(page, "Change image every", "space_image_seconds", 20, 3600, suffix=" s", show_if=show_if)
+        self._combo(page, "Motion", "space_motion", SPACE_MOTION_CHOICES, show_if=show_if)
+        self._slider(page, "Camera speed", "space_speed", 25, 300, suffix="%", show_if=moving)
+        self._slider(page, "Slow spin", "space_spin", 0, 120, suffix="\u00b0/min", show_if=moving)
+
+    def _space_buttons(self, page, show_if=None, next_image=False):
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 4, 0, 0)
+        if next_image:
+            button = QPushButton("Next image")
+            button.clicked.connect(lambda: (self.actions["space_next"](), self.refresh_status()))
+            line.addWidget(button)
+        more = QPushButton("All space settings")
+        more.clicked.connect(lambda: self.show_page("Space"))
+        line.addWidget(more)
+        line.addStretch(1)
+        page.addWidget(row)
+        if show_if:
+            self._conditional.append((self._building, row, show_if))
+
+    def _space_controls(self, page):
+        chosen = lambda: self.cfg.get("background_mode") == "space"
+        self._space_status(page, show_if=chosen)
+        self._space_camera(page, chosen)
+        self._space_buttons(page, show_if=chosen, next_image=True)
+
+    # ---- saved presets
+    def _build_preset(self, preset):
+        """A tab with the settings this preset makes use of. They change the
+        preset, and the desktop too while it's the one in use."""
+        values = preset["values"]
+        key = self._building = f"preset:{preset['name']}"
+        self._store = values
+        page = self._page(preset["name"], "Your saved preset. Changes here are kept in it.")
+        state = QLabel()
+        state.setObjectName("hint")
+        state.setWordWrap(True)
+        page.addWidget(state)
+        use, keep, back = (QPushButton(text) for text in ("Use this preset", "Save changes", "Undo changes"))
+        rename, delete = QPushButton("Rename"), QPushButton("Delete")
+        use.setObjectName("primary")
+        keep.setObjectName("primary")
+        buttons = QHBoxLayout()
+        for button, action in ((use, self._use_preset), (keep, self._update_preset), (back, self._use_preset),
+                               (rename, self._rename_preset), (delete, self._delete_preset)):
+            button.clicked.connect(lambda _checked=False, act=action: act(preset))
+            buttons.addWidget(button)
+        buttons.addStretch(1)
+        page.addLayout(buttons)
+
+        def refresh():
+            active = self._is_active(preset)
+            changed = active and any(self.cfg.get(k) != v for k, v in values.items())
+            state.setText("In use, but you've changed the look on other pages since. Save the changes to keep them "
+                          "in this preset." if changed else "In use now. Changes show on your desktop right away."
+                          if active else "Not in use right now. You can still change it here.")
+            use.setVisible(not active)
+            keep.setVisible(changed)
+            back.setVisible(changed)
+        self._preset_headers[key] = refresh
+
+        self._section(page, "What it shows")
+        self._check(page, "Floating photos and GIFs", "enable_images")
+        self._check(page, "Floating videos (silent)", "enable_videos")
+        self._check(page, "Background images", "enable_background")
+        self._check(page, "Audio visualizer", "enable_audio_visualizer")
+
+        background = lambda: bool(values["enable_background"])
+        style = lambda *modes: lambda: background() and values["background_mode"] in modes
+        space, slideshow = style("space"), style("slideshow")
+        self._section(page, "Background", show_if=background)
+        self._combo(page, "Style", "background_mode", BG_MODE_CHOICES, show_if=background)
+        self._space_camera(page, space)
+        self._telescope_checks(page, show_if=space)
+        self._slider(page, "Change image every", "background_interval_seconds", 2, 600, suffix=" s", show_if=slideshow)
+        self._combo(page, "Transition", "background_transition", TRANSITION_CHOICES, show_if=slideshow)
+        self._slider(page, "Scroll speed", "background_scroll_speed", 0, 200, suffix=" px/s", as_float=True,
+                     show_if=style("scroll"))
+        self._slider(page, "Blur", "background_blur", 0, 100, show_if=style("scroll", "slideshow"))
+
+        photos = lambda: values["enable_images"] or values["enable_videos"]
+        self._section(page, "Floating", show_if=photos)
+        self._combo(page, "Movement", "motion_style", MOTION_CHOICES, show_if=photos)
+        self._slider(page, "How many at once", "item_count", 1, 60, show_if=photos)
+        self._slider(page, "Size", "scale_multiplier", 50, 300, suffix="x", factor=100, show_if=photos)
+        self._slider(page, "Speed", "speed_multiplier", 5, 300, suffix="x", factor=100, show_if=photos)
+        self._slider(page, "Time on screen", "item_display_seconds", 0, 300, suffix=" s", as_float=True,
+                     show_if=lambda: photos() and values["motion_style"] in ("bounce", "fade", "mixed"))
+        self._combo(page, "Frame", "frame_style", FRAME_CHOICES, show_if=photos)
+        self._combo(page, "Caption", "photo_caption", CAPTION_CHOICES,
+                    show_if=lambda: photos() and values["frame_style"] in ("mat", "polaroid", "tape"))
+        self._slider(page, "Random tilt", "photo_tilt", 0, 30, suffix="\N{DEGREE SIGN}", show_if=photos)
+
+        music = lambda: values["enable_audio_visualizer"]
+        self._section(page, "Visualizer", show_if=music)
+        self._combo(page, "Style", "audio_visualizer_style", VIZ_STYLE_CHOICES, show_if=music)
+        self._slider(page, "Size", "audio_visualizer_size", 25, 300, suffix="%", show_if=music)
+        self._combo(page, "Colours", "audio_visualizer_color_mode", VIZ_COLOR_CHOICES, show_if=music)
+        page.addSpacing(8)
+        self._hint(page, "For anything else, use the preset, change it on the other pages, then come back and "
+                         "press Save changes.")
+        page.addStretch(1)
+        self._building, self._store = None, self.cfg
+
+    def _remove_page(self, key):
+        self._syncers = [entry for entry in self._syncers if entry[0] != key]
+        self._conditional = [entry for entry in self._conditional if entry[0] != key]
+        self._preset_headers.pop(key, None)
+        widget = self._page_widgets.pop(key)
+        self.stack.removeWidget(widget)
+        widget.deleteLater()
+
+    def _is_active(self, preset):
+        return self.cfg.get("active_preset", "") == preset["name"]
+
+    def _ask_preset_name(self, title, current=""):
+        """A name that's free to use, or None."""
+        text, note = current, ""
+        while True:
+            text, ok = QInputDialog.getText(self, title, f"{note}Name:", QLineEdit.Normal, text)
+            if not ok:
+                return None
+            name = clean_preset_name(text)
+            taken = find_preset(self.presets, name)
+            if name and (taken is None or taken["name"] == current):
+                return name
+            note = "There's already a preset with that name.\n\n" if name else "Give it a name first.\n\n"
+
+    def _presets_saved(self):
+        if save_presets(self.presets):
+            return True
+        QMessageBox.warning(self, APP_NAME, "The preset couldn't be saved. Check that the app's folder can be "
+                                            "written to.")
+        return False
+
+    def _save_new_preset(self):
+        if len(self.presets) >= MAX_PRESETS:
+            QMessageBox.information(self, APP_NAME, f"You have {MAX_PRESETS} presets, which is the most there can "
+                                                    "be. Delete one first.")
+            return
+        name = self._ask_preset_name("Save current look")
+        if name is None:
+            return
+        preset = {"name": name, "values": clean_preset_values(self.cfg)}
+        self.presets.append(preset)
+        if not self._presets_saved():
+            self.presets.remove(preset)
+            return
+        self._build_preset(preset)
+        self._use_preset(preset)
+        self.show_page(f"preset:{name}")
+
+    def _use_preset(self, preset):
+        self.cfg.update(preset["values"])
+        self.cfg["active_preset"] = preset["name"]
+        write_config_file(self.cfg)
+        self.apply_cb()
+        self.refresh_from_cfg()
+        self._fill_favourites()
+
+    def _update_preset(self, preset):
+        preset["values"].update(clean_preset_values(self.cfg))  # in place: the page's controls read it
+        self._presets_saved()
+        self.refresh_from_cfg()
+
+    def _rename_preset(self, preset):
+        name = self._ask_preset_name("Rename preset", preset["name"])
+        if name is None or name == preset["name"]:
+            return
+        active = self._is_active(preset)
+        self._remove_page(f"preset:{preset['name']}")
+        preset["name"] = name
+        self._presets_saved()
+        if active:
+            self.cfg["active_preset"] = name
+            write_config_file(self.cfg)
+        self._build_preset(preset)
+        self._fill_favourites()
+        self.refresh_from_cfg()
+        self.show_page(f"preset:{name}")
+
+    def _delete_preset(self, preset):
+        box = QMessageBox(QMessageBox.Question, APP_NAME, "", QMessageBox.Yes | QMessageBox.No, self)
+        box.setTextFormat(Qt.PlainText)
+        box.setText(f"Delete the preset \"{preset['name']}\"? Your desktop stays as it is.")
+        box.setDefaultButton(QMessageBox.No)
+        if box.exec_() != QMessageBox.Yes:
+            return
+        self.presets.remove(preset)
+        self._presets_saved()
+        if self._is_active(preset):
+            self.cfg["active_preset"] = ""
+            write_config_file(self.cfg)
+        self._remove_page(f"preset:{preset['name']}")
+        self._fill_favourites()
+        self.show_page("Looks")
+
+    # ---- tabs
+    def _add_tab(self, tabs, text, key, icon=None):
+        item = QListWidgetItem(text)
+        item.setData(Qt.UserRole, key)
+        if icon is not None:
+            item.setIcon(icon)
+        tabs.addItem(item)
+
+    def _fill_favourites(self):
+        current = self.favourites.currentItem()
+        selected = current.data(Qt.UserRole) if current else None
+        self.favourites.blockSignals(True)
+        self.favourites.clear()
+        self._add_tab(self.favourites, "Space", "Space", tab_icon("space", True))
+        for preset in self.presets:
+            self._add_tab(self.favourites, preset["name"], f"preset:{preset['name']}",
+                          tab_icon("preset", self._is_active(preset)))
+        # As tall as its tabs, up to six. Past that it scrolls.
+        row = max(self.favourites.sizeHintForRow(0), 36)
+        self.favourites.setFixedHeight(row * min(6, self.favourites.count()) + 4)
+        self.favourites.blockSignals(False)
+        if selected in self._page_widgets:
+            self.show_page(selected)
+
+    def _tab_changed(self, item, _previous):
+        if item is None:
+            return
+        tabs = item.listWidget()
+        other = self.nav if tabs is self.favourites else self.favourites
+        other.blockSignals(True)
+        other.setCurrentRow(-1)
+        other.clearSelection()
+        other.blockSignals(False)
+        self.stack.setCurrentWidget(self._page_widgets[item.data(Qt.UserRole)])
 
     def _space_on(self):
         return bool(self.cfg.get("enable_background")) and self.cfg.get("background_mode") == "space"
@@ -4926,7 +5519,7 @@ class SettingsWindow(QWidget):
         self.position_pad.moved.connect(self._position_dragged)
         self.position_pad.released.connect(lambda: write_config_file(self.cfg))
         self._row(page, "Drag to place it", self.position_pad)
-        self._syncers.append(self._sync_position_pad)
+        self._on_sync(self._sync_position_pad)
         self._section(page, "Colour")
         two_colours = lambda: self.cfg.get("audio_visualizer_color_mode") == "gradient"
         not_rainbow = lambda: self.cfg.get("audio_visualizer_color_mode") != "rainbow"
@@ -4983,7 +5576,7 @@ class SettingsWindow(QWidget):
         page = self._page("General", "How the app runs on your PC.")
         startup = QCheckBox("Start with Windows")
         startup.toggled.connect(lambda v: None if self._syncing else set_start_with_windows(v))
-        self._syncers.append(lambda: startup.setChecked(start_with_windows_enabled()))
+        self._on_sync(lambda: startup.setChecked(start_with_windows_enabled()))
         page.addWidget(startup)
         self._check(page, "Stay on top instead of behind the desktop icons", "wallpaper_attach_mode",
                     on_value="top", off_value="auto",
@@ -5022,17 +5615,38 @@ class SettingsWindow(QWidget):
         page.addStretch(1)
 
     # ---- behaviour
-    def _set(self, key, value):
-        if self._syncing or self.cfg.get(key) == value:
+    def _set(self, key, value, store=None):
+        store = self.cfg if store is None else store
+        if self._syncing or store.get(key) == value:
             return
-        self.cfg[key] = value
-        write_config_file(self.cfg)
-        self.apply_cb()
+        store[key] = value
+        live = store is self.cfg
+        if not live:
+            self._presets_saved()
+            live = any(p["values"] is store and self._is_active(p) for p in self.presets)
+        if live:
+            self.cfg[key] = value
+            write_config_file(self.cfg)
+            self.apply_cb()
+        self._sync(key)
         self._after_change()
 
+    def _sync(self, key=None):
+        """Put controls back in line with their settings: all of them, or just
+        those for one key, since some show on several pages."""
+        self._syncing = True
+        try:
+            for _page, keys, function in self._syncers:
+                if key is None or key in keys:
+                    function()
+        finally:
+            self._syncing = False
+
     def _after_change(self):
-        for row, applies in self._conditional:
+        for _page, row, applies in self._conditional:
             row.setVisible(bool(applies()))
+        for refresh in self._preset_headers.values():
+            refresh()
         if self.cfg.get("audio_visualizer_style") is not None:
             self._sync_position_pad()
         self._preview_timer.start()
@@ -5041,9 +5655,11 @@ class SettingsWindow(QWidget):
     def _apply_preset(self, name):
         self.cfg.update(PRESET_BASE)
         self.cfg.update(PRESETS[name][1])
+        self.cfg["active_preset"] = ""
         write_config_file(self.cfg)
         self.apply_cb()
         self.refresh_from_cfg()
+        self._fill_favourites()
 
     def _toggle_pause(self):
         self.actions["toggle_pause"]()
@@ -5056,7 +5672,12 @@ class SettingsWindow(QWidget):
             print("Could not open config.txt:", e)
 
     def show_page(self, name):
-        self.nav.setCurrentRow(self.PAGES.index(name))
+        for tabs in (self.favourites, self.nav):
+            for row in range(tabs.count()):
+                if tabs.item(row).data(Qt.UserRole) == name:
+                    tabs.setCurrentRow(row)
+                    self._tab_changed(tabs.item(row), None)
+                    return
 
     def _refresh_previews(self):
         self._refresh_frame_preview()
@@ -5085,7 +5706,9 @@ class SettingsWindow(QWidget):
         self.status_label.setText(f"{self.status_cb()}")
         paused = self.actions["is_paused"]()
         self.pause_button.setText("Resume" if paused else "Pause")
-        self.space_status_label.setText(self.actions["space_status"]() if self._space_on() else "")
+        space_status = self.actions["space_status"]() if self._space_on() else ""
+        for label in self._space_status_labels:
+            label.setText(space_status)
         summary = self.actions["media_summary"]()
         if summary is None:
             self.media_summary_label.setText("Looking through your folders...")
@@ -5108,12 +5731,7 @@ class SettingsWindow(QWidget):
     def refresh_from_cfg(self):
         """Put every control back in line with cfg (a preset, or a manual edit
         applied with Reload)."""
-        self._syncing = True
-        try:
-            for sync in self._syncers:
-                sync()
-        finally:
-            self._syncing = False
+        self._sync()
         self._after_change()
         self._refresh_previews()
 
