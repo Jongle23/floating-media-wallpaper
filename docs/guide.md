@@ -3,10 +3,10 @@
 Everything beyond the basics. For an overview, see the [README](../README.md).
 
 - [Settings](#settings)
-- [Space telescopes](#space-telescopes)
-- [Saved presets](#saved-presets)
 - [Floating photos, GIFs and videos](#floating-photos-gifs-and-videos)
 - [Backgrounds](#backgrounds)
+- [Space telescopes](#space-telescopes)
+- [Saved presets](#saved-presets)
 - [Audio visualizer](#audio-visualizer)
 - [Performance and battery](#performance-and-battery)
 - [What it connects to](#what-it-connects-to)
@@ -24,45 +24,6 @@ folders separated by `|`, and `/**` at the end includes subfolders: `C:/Photos/*
 
 To start it with Windows, use the switch on the General page. If you move the app afterwards, turn
 the switch off and on again.
-
-## Space telescopes
-
-Turn it on from the Space tab, or pick the **Deep space** look. These are the finished images the
-observatories publish, usually a few a month, not live video. The app checks for new ones every few
-hours, shows those first, then goes through the archive.
-
-- **Telescopes:** Webb, Hubble, Roman, other space telescopes such as Euclid and Chandra, and
-  NOIRLab's telescopes on the ground (off by default). An image made by several space telescopes
-  needs all of them on.
-- **Old or new:** with older images off, you only see recent ones, or the latest five if nothing is
-  that new. Older saved images are then deleted.
-- **Never pixelated:** the closest zoom shows one image pixel on each physical pixel of your screen.
-  Images too small to fill it are skipped.
-- **Camera:** time per image, speed, spin, float time and closest zoom. **Still images** costs almost
-  nothing, and is what it uses on battery unless you change that.
-- **Downloads:** some images are 100 MB. They're saved and shown again later. You can limit older
-  images per day, megabytes per day and disk space, or only show saved images and never connect.
-
-Saved images are in `%LOCALAPPDATA%\FloatingMediaWallpaper\space`. You can delete that folder at any
-time.
-
-The credit line always stays on screen. ESA's and NOIRLab's images are under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), which requires it, and NASA
-[asks to be named](https://www.nasa.gov/nasa-brand-center/images-and-media/) as the source.
-
-## Saved presets
-
-**Save current look**, at the top left of Settings, keeps how everything looks and moves under a
-name you choose. Each preset gets its own tab next to Space, with the settings it uses.
-
-- Changes on a preset's page are kept in it, and show right away if it's in use. If it isn't, your
-  desktop stays as it is.
-- Changes on other pages only affect your desktop. The preset's page then offers **Save changes** or
-  **Undo changes**.
-- Presets never change your folders, performance limits or download settings.
-
-They're stored in `presets.json` next to `config.txt`. That file has no folder paths in it, so you
-can share it.
 
 ## Floating photos, GIFs and videos
 
@@ -85,9 +46,48 @@ same file never shows twice at once, unless you have fewer files than items on s
 - **Scroll:** images pass from left to right, one after the other.
 - **Slideshow:** one image at a time, with a fade, slide, zoom, cut or random transition. It can show
   the whole photo over a blurred copy of itself, and slowly zoom (Ken Burns).
-- **Space:** see [above](#space-telescopes).
+- **Space:** see [below](#space-telescopes).
 
 Blur goes from none to heavy. It's done once per image, so it doesn't slow the animation down.
+
+## Space telescopes
+
+Turn it on from the Space tab, or pick the **Deep space** look. These are the finished images the
+observatories publish, usually a few a month, not live video. The app checks for new ones every few
+hours, shows those first, then goes through the archive.
+
+- **Telescopes:** Webb, Hubble, Roman, other space telescopes such as Euclid and Chandra, and
+  NOIRLab's telescopes on the ground (off by default). An image made by several space telescopes
+  needs all of them on.
+- **Old or new:** with older images off, you only see recent ones, or the latest five if nothing is
+  that new. Older saved images are then deleted.
+- **Never pixelated:** the closest zoom shows one image pixel on each physical pixel of your screen.
+  Images too small to fill it are skipped.
+- **Camera:** time per image, speed, spin, float time and closest zoom. **Still images** costs almost
+  nothing, and is what it uses on battery unless you change that.
+- **Downloads:** some images are 100 MB. They're saved and shown again later. You can limit older
+  images per day, megabytes per day and disk space, or only show saved images and never connect.
+
+Saved images are in `%LOCALAPPDATA%\ZeroGWallpaper\space`. You can delete that folder at any
+time.
+
+The credit line always stays on screen. ESA's and NOIRLab's images are under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), which requires it, and NASA
+[asks to be named](https://www.nasa.gov/nasa-brand-center/images-and-media/) as the source.
+
+## Saved presets
+
+**Save current look**, at the top left of Settings, keeps how everything looks and moves under a
+name you choose. Each preset gets its own tab next to Space, with the settings it uses.
+
+- Changes on a preset's page are kept in it, and show right away if it's in use. If it isn't, your
+  desktop stays as it is.
+- Changes on other pages only affect your desktop. The preset's page then offers **Save changes** or
+  **Undo changes**.
+- Presets never change your folders, performance limits or download settings.
+
+They're stored in `presets.json` next to `config.txt`. That file has no folder paths in it, so you
+can share it.
 
 ## Audio visualizer
 
@@ -145,7 +145,7 @@ With several monitors, it treats them as one large screen.
 
 - **It covers the icons:** press **Retry attaching** on the General page. If that doesn't help, run
   `py -3.13 main.py --diagnose-workerw` and include what it prints in your
-  [issue](https://github.com/Jongle23/floating-media-wallpaper/issues).
+  [issue](https://github.com/Jongle23/zero-g-wallpaper/issues).
 - **Nothing shows:** run `py -3.13 main.py --debug`, which shows the wallpaper as a normal window. If
   that works, the problem is attaching behind the icons.
 - **No visualizer:** it needs the `soundcard` package and sound playing on your default output.

@@ -1,6 +1,6 @@
 # Image credits
 
-The pictures in this folder were made with Floating Media Wallpaper. The telescope
+The pictures in this folder were made with Zero-G Wallpaper. The telescope
 images in them were cropped, resized, and in places blurred, darkened or framed.
 
 ESA and NOIRLab images are under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

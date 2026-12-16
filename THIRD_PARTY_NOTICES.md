@@ -1,8 +1,8 @@
 # Third-party software
 
-Floating Media Wallpaper is licensed under the GNU General Public License v3 (see
+Zero-G Wallpaper is licensed under the GNU General Public License v3 (see
 `LICENSE`). The Windows exe bundles the software below, each under its own licence.
-Versions are those used for the 2.3.0 build.
+Versions are those used for the 2.4.0 build.
 
 | Software | Version | Licence |
 |---|---|---|

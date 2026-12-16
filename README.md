@@ -1,42 +1,24 @@
-# Floating Media Wallpaper
+# Zero-G Wallpaper
 
-![Floating Media Wallpaper: polaroids of a tent and a puppy over the Carina Nebula](docs/images/banner.jpg)
+![Zero-G Wallpaper: polaroids of a tent and a puppy floating over a meadow](docs/images/banner.jpg)
 
-A free, open source wallpaper app for Windows. It explores the newest images from the Webb,
-Hubble and Roman space telescopes, and floats your own photos, GIFs and videos on top, all
-**behind your desktop icons**.
+A free, open source wallpaper app for Windows. Pick your folders, and your own photos, GIFs and
+videos float around your desktop, **behind your icons**.
 
-![The camera exploring a nebula, then fading to the next image, with polaroids floating on top](docs/images/demo.webp)
+![Six movement styles: drift, bounce, appear and fade, float, fall and rise](docs/images/movement-styles.webp)
 
 [Get started](#get-started) · [Full guide](docs/guide.md) · [Image credits](docs/images/CREDITS.md) · [Licence](#licence)
 
-## A window into deep space
+*Called Floating Media Wallpaper before version 2.4.*
 
-New images arrive by themselves after the observatories release them. A slow camera wanders over
-each one, zooming in until every pixel is real, and no further.
+## Your pictures, weightless
 
-![Images from James Webb, Hubble, Nancy Grace Roman and ground telescopes](docs/images/telescopes.jpg)
+Add as many folders as you like, with or without their subfolders. The app keeps bringing up
+different pictures from them. They never leave your PC.
 
-![The camera zooms in until one image pixel nearly fills one screen pixel, then stops](docs/images/guide-zoom.jpg)
+![Pick your folders, and your photos float over any background](docs/images/guide-library.jpg)
 
-<details>
-<summary>More space images, and how the camera moves</summary>
-
-| | |
-|---|---|
-| ![Carina Nebula by Roman](docs/images/space-roman-carina.jpg) | ![N159 by Webb](docs/images/space-webb-n159.jpg) |
-| ![Cat's Head Nebula by Hubble](docs/images/space-hubble-cats-head.jpg) | ![Orion Nebula by Roman](docs/images/space-roman-orion.jpg) |
-
-![The camera starts wide, zooms in, pulls back and moves to a new spot](docs/images/guide-tour.jpg)
-
-</details>
-
-## Your photo library, floating by
-
-Point it at your folders. Your photos can be polaroids with dates, framed pictures, film strips or
-taped scrapbook pages, over space, a slideshow or a soft blur. They never leave your PC.
-
-![Pick your folders, and your photos float over space or a slideshow](docs/images/guide-library.jpg)
+Dress them up as polaroids with dates, framed pictures, film strips or taped scrapbook pages.
 
 ![Frame styles: polaroid, scrapbook tape, wood, gold, film strip, mat, thin border and rounded corners](docs/images/guide-frames.jpg)
 
@@ -44,8 +26,6 @@ taped scrapbook pages, over space, a slideshow or a soft blur. They never leave 
 
 Choose how things move, how long they stay and how often images change. It all shows on your
 desktop straight away.
-
-![Six movement styles: drift, bounce, appear and fade, float, fall and rise](docs/images/movement-styles.webp)
 
 ![Timing and movement sliders, and two pages of the settings window](docs/images/guide-customize.jpg)
 
@@ -64,16 +44,45 @@ Start from a one-click look, or save your own and get a tab for it.
 
 </details>
 
+## Choose what's behind them
+
+Your pictures can float over a blurred scroll of your own photos, or a timed slideshow.
+
+![Dated polaroids floating over a blurred photo of a snowy cabin](docs/images/photos-floating.jpg)
+
+### Or turn on space
+
+An optional background with images from the Webb, Hubble and Roman space telescopes. New ones arrive
+by themselves after the observatories release them, and a slow camera explores each one.
+
+![The camera exploring a nebula, then fading to the next image, with polaroids floating on top](docs/images/demo.webp)
+
+<details>
+<summary>More space images, and how the camera moves</summary>
+
+![Images from James Webb, Hubble, Nancy Grace Roman and ground telescopes](docs/images/telescopes.jpg)
+
+| | |
+|---|---|
+| ![Carina Nebula by Roman](docs/images/space-roman-carina.jpg) | ![N159 by Webb](docs/images/space-webb-n159.jpg) |
+| ![Cat's Head Nebula by Hubble](docs/images/space-hubble-cats-head.jpg) | ![Orion Nebula by Roman](docs/images/space-roman-orion.jpg) |
+
+![The camera starts wide, zooms in, pulls back and moves to a new spot](docs/images/guide-tour.jpg)
+
+![The camera zooms in until one image pixel nearly fills one screen pixel, then stops](docs/images/guide-zoom.jpg)
+
+</details>
+
 ## Features
 
-- **Space telescopes:** Webb, Hubble, Roman and others, each with its own switch. New images first,
-  then the archive, with limits on downloads and disk space.
 - **Your media:** several folders, with or without subfolders. Photos, GIFs and silent videos.
 - **Movement:** drift, bounce, appear and fade, float, fall, rise, or a mix.
 - **Frames:** eight styles, with colour, thickness, captions, tilt and shadow.
-- **Backgrounds:** space, an endless scroll, or a timed slideshow with transitions.
+- **Backgrounds:** an endless scroll, a timed slideshow with transitions, or space.
 - **Audio visualizer:** bars, mirrored bars, wave, circle or ring, anywhere on screen.
 - **Presets:** eight built-in looks, plus up to 20 of your own.
+- **Space telescopes (optional):** Webb, Hubble, Roman and others, each with its own switch, with
+  limits on downloads and disk space.
 - **Light on your PC:** it stops drawing while windows cover the desktop, saves power on battery,
   and has a limit for everything costly.
 
@@ -82,10 +91,12 @@ Start from a one-click look, or save your own and get a tab for it.
 You need 64-bit Windows 10 or 11.
 
 1. Download the zip from the
-   [latest release](https://github.com/Jongle23/floating-media-wallpaper/releases/latest).
+   [latest release](https://github.com/Jongle23/zero-g-wallpaper/releases/latest).
 2. Extract the whole folder somewhere you can write to, such as Documents. The app saves its
    settings beside itself.
-3. Run `FloatingWallpaper.exe`.
+3. Run `ZeroGWallpaper.exe`.
+
+To update, exit the app and copy your `config.txt` and `presets.json` into the new folder.
 
 The app isn't signed, so Windows may say it protected your PC. If you downloaded it from this page,
 choose **More info**, then **Run anyway**. You can compare the zip with the checksum on the release
@@ -102,13 +113,13 @@ You need [Python](https://www.python.org/downloads/) **3.12 or 3.13**. Some depe
 support 3.14 yet. With 3.12, write `-3.12` instead.
 
 ```
-git clone https://github.com/Jongle23/floating-media-wallpaper.git
-cd floating-media-wallpaper
+git clone https://github.com/Jongle23/zero-g-wallpaper.git
+cd zero-g-wallpaper
 py -3.13 -m pip install -r requirements.txt
 py -3.13 main.py
 ```
 
-To make `FloatingWallpaper.exe`, run `build.bat`. It appears in `dist`.
+To make `ZeroGWallpaper.exe`, run `build.bat`. It appears in `dist`.
 
 </details>
 
@@ -120,7 +131,7 @@ To make `FloatingWallpaper.exe`, run `build.bat`. It appears in `dist`.
   can't attach, it shows as a normal window. [How it works](docs/guide.md#behind-the-desktop-icons)
 - **Tested on** Windows 11 24H2 and later, on one monitor. Older Windows versions and several
   monitors should work, but have had less testing. Found a problem?
-  [Open an issue](https://github.com/Jongle23/floating-media-wallpaper/issues).
+  [Open an issue](https://github.com/Jongle23/zero-g-wallpaper/issues).
 
 ## Licence
 

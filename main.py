@@ -1,4 +1,4 @@
-# Floating Media Wallpaper
+# Zero-G Wallpaper
 # Copyright (C) 2026 Jongle
 #
 # This program is free software: you can redistribute it and/or modify it under
@@ -13,8 +13,8 @@
 # You should have received a copy of the GNU General Public License along with
 # this program. If not, see <https://www.gnu.org/licenses/>.
 """
-Floating Media Wallpaper
-=========================
+Zero-G Wallpaper (called Floating Media Wallpaper before 2.4)
+=============================================================
 Turns folders of images/GIFs and videos into a living desktop background:
 photos float, bounce or fade across the screen on three depth layers, in
 frames if you like, over a scrolling or timed background, BEHIND your desktop
@@ -135,9 +135,9 @@ def _log_unhandled_exception(exc_type, exc, tb):
 
 sys.excepthook = _log_unhandled_exception
 
-APP_NAME = "Floating Media Wallpaper"
-APP_VERSION = "2.3.0"
-SOURCE_URL = "https://github.com/Jongle23/floating-media-wallpaper"  # shown under About
+APP_NAME = "Zero-G Wallpaper"
+APP_VERSION = "2.4.0"
+SOURCE_URL = "https://github.com/Jongle23/zero-g-wallpaper"  # shown under About
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".webp"}
 VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv"}
@@ -510,7 +510,7 @@ def _parse_value(raw, default):
 
 def write_config_file(cfg):
     lines = [
-        "# Floating Media Wallpaper settings",
+        "# Zero-G Wallpaper settings",
         "# Edit values below, then use \"Reload from config.txt\" in the tray",
         "# menu (or just restart the app) to apply changes.",
         "",
@@ -2723,12 +2723,20 @@ SPACE_FEED_LIMIT = 8 * 1024 * 1024
 SPACE_IMAGE_LIMIT = 400 * 1024 * 1024
 SPACE_MAX_ENTRIES = 4000
 SPACE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
-SPACE_USER_AGENT = f"FloatingMediaWallpaper/{APP_VERSION}"
+SPACE_USER_AGENT = f"ZeroGWallpaper/{APP_VERSION}"
 
 
 def space_cache_dir():
     """In LocalAppData: next to the exe could be a synced or read-only folder."""
-    return Path(os.environ.get("LOCALAPPDATA") or _base_dir) / "FloatingMediaWallpaper" / "space"
+    base = Path(os.environ.get("LOCALAPPDATA") or _base_dir)
+    folder, old = base / "ZeroGWallpaper", base / "FloatingMediaWallpaper"
+    if old.is_dir() and not folder.exists():  # from before the rename in 2.4
+        try:
+            old.rename(folder)
+        except OSError as e:
+            print(f"[space] Still using the old folder for saved images: {e}")
+            return old / "space"
+    return folder / "space"
 
 
 def _space_url_ok(url):
@@ -4468,7 +4476,7 @@ class WallpaperView(QGraphicsView):
 # isn't a config.txt key, and nothing touches it unless the user flips the switch.
 # --------------------------------------------------------------------------
 _RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-_RUN_VALUE = "FloatingMediaWallpaper"
+_RUN_VALUE = "FloatingMediaWallpaper"  # the old name, so the switch still finds an existing entry
 
 
 def _startup_command():
@@ -4740,7 +4748,7 @@ class SettingsWindow(QWidget):
         sidebar.setFixedWidth(190)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(0, 16, 0, 12)
-        title = QLabel("  Floating Media\n  Wallpaper")
+        title = QLabel("  Zero-G\n  Wallpaper")
         title.setObjectName("appTitle")
         side.addWidget(title)
         side.addSpacing(10)
@@ -5809,10 +5817,11 @@ def main():
 
     debug_mode = "--debug" in sys.argv
 
-    # Two copies would fight over the same spot behind the icons.
+    # Two copies would fight over the same spot behind the icons. It keeps the old name so that
+    # versions from before the rename count too.
     instance_mutex = win32event.CreateMutex(None, False, "Local\\FloatingMediaWallpaper")
     if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
-        print("Floating Media Wallpaper is already running: see its tray icon.")
+        print(f"{APP_NAME} is already running: see its tray icon.")
         sys.exit(0)
 
     _make_dpi_aware()
@@ -5986,7 +5995,7 @@ def main():
         desktop.check()
         if not desktop.attached:
             desktop.attach()
-        tray.setToolTip(f"Floating Media Wallpaper: {desktop.status}")
+        tray.setToolTip(f"{APP_NAME}: {desktop.status}")
 
     if not QSystemTrayIcon.isSystemTrayAvailable():
         print("[tray] Windows reports no system tray is available — the "
